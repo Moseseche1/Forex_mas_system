@@ -11,7 +11,10 @@ This release is **research/paper-only**. It does not submit broker orders. Legac
 - OHLC backtesting with next-bar entries, spread, slippage, commission included in position sizing and conservative stop-first handling when both stop and target are touched.
 - CSV historical-price ingestion with OHLC and strictly increasing ISO timestamp validation.
 - Optional OANDA read-only quotes and completed candles. Configure `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, and optionally `OANDA_API_URL`. Practice API is the default. No order endpoints are implemented.
-- Optional multi-provider advisory routing across xAI/Grok, OpenAI and Anthropic. Configure at least two provider API keys to enable model consensus. Provider outputs are research-only and cannot submit orders.
+- Optional multi-provider advisory routing across xAI/Grok, OpenAI and Anthropic.
+- SQLite-backed durable research memory and append-only hash-chained audit events (/audit/*).
+- Read-only MCP server (python mcp_server.py) exposing market data, research memory and audit verification; no order or execution tools.
+- Supervised event-driven research orchestration (/orchestration/cycle) with specialist/model agreement, pause/resume controls and durable audit events; it cannot execute orders. Configure at least two provider API keys to enable model consensus. Provider outputs are research-only and cannot submit orders.
 
 ## Run locally
 ```bash
@@ -46,6 +49,9 @@ pytest -q
 - `POST /safety/release-evaluation` — fail-closed evaluation of future autonomous-release evidence; never enables live execution
 - `POST /operator/analyze` — read-only OANDA candle analysis with deterministic specialists and optional model consensus
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
+- `POST /orchestration/cycle` — one supervised, read-only research cycle; no order execution
+- `POST /orchestration/pause`, `/orchestration/resume` — authenticated supervisor controls (`X-Admin-Token`)
+- `GET /audit/events`, `/audit/memory`, `/audit/verify` — durable audit and research memory
 
 ## Optional AI providers
 
@@ -62,6 +68,12 @@ The safety-gate evaluator is intentionally stricter than a backtest pass. Its pr
 
 ## Backtesting caveats
 The backtester is a research baseline, not evidence of a profitable strategy. Supply broker-correct tick size/value, lot constraints, account-currency conversion, spread, commission and slippage. It does not yet model swaps, financing, partial fills, variable spreads, latency, margin liquidation, multi-currency conversion or portfolio-level correlated exposure. Results must be independently reconciled with broker data before use.
+
+## Persistent memory, audit and MCP
+
+The SQLite store records timestamped research-cycle events and research memory. Audit events are hash-chained and /audit/verify checks the chain for accidental or unauthorized modification; this is tamper-evident, not cryptographic proof against a privileged host administrator. Back up the database and restrict filesystem permissions. Do not store API keys, passwords, account numbers or other secrets in memory payloads. The MCP server is started separately with python mcp_server.py and communicates over stdio. Its tools are read-only: quotes, candles, recent events, stored research memory, audit integrity and supervisor status. It has no broker order tool.
+
+The supervisor runs a cycle only when requested. It records specialist outputs, calls the configured multi-model router, and returns no_trade if deterministic research and model consensus disagree or if either side vetoes. Pause/resume require the API admin token. This is supervised orchestration, not unattended 24/7 operation; there is no scheduler or live execution worker.
 
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
