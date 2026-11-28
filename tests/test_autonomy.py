@@ -51,10 +51,21 @@ def test_breakout_requires_confirmed_expansion():
 
 
 def test_conflicting_specialists_abstain():
-    # Two simultaneously active specialists disagree; no-trade is mandatory.
-    result = PolymorphicCoordinator().evaluate(
-        safe_context(regime="range", rsi=25, h1_bias="bullish", h4_bias="bullish"))
+    from core.autonomy import StrategyProposal
+
+    class Bull:
+        name = "bull"
+        def propose(self, context):
+            return StrategyProposal(self.name, self.name, "long", 0.8, "bullish evidence")
+
+    class Bear:
+        name = "bear"
+        def propose(self, context):
+            return StrategyProposal(self.name, self.name, "short", 0.8, "bearish evidence")
+
+    result = PolymorphicCoordinator(agents=[Bull(), Bear()]).evaluate(safe_context())
     assert result["decision"] == "no_trade"
+    assert "conflicting specialists" in result["reason"]
 
 
 def test_candidate_needs_all_research_gates():
