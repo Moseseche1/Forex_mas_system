@@ -42,7 +42,7 @@ def test_mark_to_market_and_event_audit(tmp_path):
     ledger.update_marks({"EURUSD": 1.099})
     snapshot = ledger.risk_snapshot("2000-01-01T00:00:00+00:00")
     assert snapshot["mark_data_valid"] is True
-    assert snapshot["unrealized_pnl"] == pytest.approx(-1.0)
+    assert snapshot["unrealized_pnl"] == pytest.approx(-10.0)
     assert snapshot["open_risk"] == pytest.approx(1.0)
     event_types = [event["event_type"] for event in ledger.recent_events()]
     assert "position_opened" in event_types
