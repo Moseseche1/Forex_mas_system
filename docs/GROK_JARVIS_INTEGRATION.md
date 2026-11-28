@@ -4,8 +4,8 @@
 
 Integrate capabilities, not unverified third-party trading bots or a proprietary desktop assistant binary.
 
-- **Grok intelligence adapter:** optional xAI Responses API client. It receives a bounded market snapshot and returns a typed advisory (long/short/neutral/no-trade, confidence, rationale, risk flags). Its output is never an order.
-- **Jarvis-style operator console:** voice/text interface, persistent task context, notifications, approval queue and audit history. Start with a local web console and explicit operator confirmations. Do not grant arbitrary shell, filesystem or broker permissions to the model.
+- **Multi-model router:** optional xAI/Grok, OpenAI and Anthropic adapters. The router queries configured providers in parallel, validates strict structured outputs, and requires at least two aligned adequate-quality opinions. Provider disagreement, a no-trade veto, insufficient data, or provider failure results in no trade. Models are advisers, never execution authorities.
+- **Jarvis-style operator console:** browser-based voice/text market-analysis console, with speech recognition and spoken summaries where supported. Persistent task memory, notifications and audit history are planned next. Do not grant arbitrary shell, filesystem or broker permissions to a model.
 - **MCP boundary:** expose narrowly scoped read-only tools (health, market quote/candles, current paper positions, backtest summary) and separately gated operator tools (pause/resume research, acknowledge alerts). No broker order tool is exposed.
 - **MAS orchestration:** deterministic specialists remain authoritative for calculations. Grok is a non-voting external analyst until independently validated. Conflicts reduce confidence or produce no-trade; they never bypass risk.
 - **MT5:** future Windows-side adapter only after demo-account testing and a separate execution review. This branch does not add order submission.
@@ -22,12 +22,13 @@ Integrate capabilities, not unverified third-party trading bots or a proprietary
 
 ## Build sequence
 
-- Phase A: Grok advisory adapter + schema tests (this branch).
-- Phase B: local operator console, voice input/output, session memory and audit timeline.
-- Phase C: MCP server with read-only tools and allowlisted operator controls.
-- Phase D: event-driven orchestration, durable state, retries, idempotency and observability.
-- Phase E: OANDA/MT5 demo paper execution adapter; reconcile every simulated fill.
-- Phase F: out-of-sample and walk-forward validation, independent risk review. Live execution remains disabled until separately approved.
+- Phase A: Grok advisory adapter + schema tests (implemented on this branch).
+- Phase B: multi-provider routing for xAI, OpenAI and Anthropic; strict schema validation and conservative consensus vetoes (implemented on this branch).
+- Phase C: browser voice/text operator console and read-only market-analysis endpoint (implemented on this branch).
+- Phase D: MCP server with read-only tools and allowlisted operator controls.
+- Phase E: event-driven orchestration, durable state, retries, idempotency and observability.
+- Phase F: OANDA/MT5 demo paper execution adapter; reconcile every simulated fill.
+- Phase G: out-of-sample and walk-forward validation, independent risk review. Live execution remains disabled until separately approved.
 
 ## Current verified baseline
 
