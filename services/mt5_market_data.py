@@ -45,7 +45,7 @@ class MT5MarketDataService:
         return self.gateway.mt5
 
     def fetch_completed_candles(self, logical_symbol: str, timeframe: str,
-                                count: int = 500) -> dict:
+                                count: int = 500, *, _mt5=None) -> dict:
         logical_symbol = logical_symbol.upper()
         if logical_symbol not in self.symbol_map:
             raise MT5MarketDataError("Symbol is outside the approved EURUSD/GBPUSD universe")
@@ -54,7 +54,7 @@ class MT5MarketDataService:
         if not isinstance(count, int) or isinstance(count, bool) or not 50 <= count <= 5000:
             raise MT5MarketDataError("Candle count must be an integer from 50 to 5000")
 
-        mt5 = self._connected_mt5()
+        mt5 = _mt5 if _mt5 is not None else self._connected_mt5()
         broker_symbol = self.symbol_map[logical_symbol]
         info = mt5.symbol_info(broker_symbol)
         if info is None:
@@ -165,8 +165,12 @@ class MT5MarketDataService:
 
     def build_research_snapshot(self, logical_symbol: str, *, count: int = 500) -> dict:
         """Build H4/H1/M15 feature snapshots from synchronized completed MT5 bars."""
+        # One authenticated terminal session per three-timeframe snapshot.
+        mt5 = self._connected_mt5()
         bundles = {
-            timeframe: self.fetch_completed_candles(logical_symbol, timeframe, count)
+            timeframe: self.fetch_completed_candles(
+                logical_symbol, timeframe, count, _mt5=mt5
+            )
             for timeframe in ("M15", "H1", "H4")
         }
         snapshots = build_mtf_snapshots(
@@ -183,3 +187,7 @@ class MT5MarketDataService:
             "read_only": True, "execution_authorized": False,
             "broker_order_sent": False, "live_execution_enabled": False,
         }
+
+    def shutdown(self):
+        """Close the local MT5 terminal connection after a request."""
+        self.gateway.shutdown()
