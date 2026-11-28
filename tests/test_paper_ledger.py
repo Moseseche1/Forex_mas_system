@@ -47,3 +47,17 @@ def test_mark_to_market_and_event_audit(tmp_path):
     event_types = [event["event_type"] for event in ledger.recent_events()]
     assert "position_opened" in event_types
     assert "mark_updated" in event_types
+
+
+def test_stale_mark_is_rejected_for_risk_calculation(tmp_path):
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    ledger.create_position(
+        symbol="EURUSD", side="long", volume_lots=.1, entry_price=1.1,
+        stop_price=1.09, target_price=None, tick_size=.0001,
+        tick_value_per_lot=10, commission_per_lot=0, risk_budget=1,
+        estimated_loss=1
+    )
+    ledger.update_marks({"EURUSD": 1.1}, observed_at="2000-01-01T00:00:00+00:00")
+    snapshot = ledger.risk_snapshot("2000-01-01T00:00:00+00:00", max_mark_age_seconds=60)
+    assert snapshot["mark_data_valid"] is False
+    assert snapshot["total_pnl"] is None
