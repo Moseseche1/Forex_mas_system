@@ -1,0 +1,39 @@
+{
+  "project": "Olympus FX",
+  "environment": "research",
+  "broker": "Exness",
+  "platform": "MT5",
+  "currency_universe": ["EURUSD", "GBPUSD"],
+  "timeframes": {
+    "regime": "H4",
+    "directional_bias": "H1",
+    "entry_research": "M15"
+  },
+  "demo_risk": {
+    "max_risk_fraction_per_trade": 0.0025,
+    "max_aggregate_open_stop_risk_fraction": 0.01,
+    "max_daily_loss_fraction": 0.015,
+    "max_weekly_loss_fraction": 0.04
+  },
+  "execution": {
+    "mode": "paper",
+    "mt5_demo_read_only": true,
+    "demo_order_submission_enabled": false,
+    "live_execution_enabled": false
+  },
+  "strategy_sleeves": [
+    "trend_continuation",
+    "range_mean_reversion",
+    "breakout_volatility_expansion",
+    "no_trade"
+  ],
+  "controls": {
+    "require_stop_loss": true,
+    "reject_stale_market_data": true,
+    "reject_excessive_spread": true,
+    "reject_unresolved_order_state": true,
+    "martingale_enabled": false,
+    "grid_recovery_enabled": false,
+    "unbounded_pyramiding_enabled": false
+  }
+}

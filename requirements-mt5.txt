@@ -1,0 +1,3 @@
+# Install on the Windows host running the official MetaTrader 5 terminal.
+# MetaTrader5 wheels are Windows-specific; do not add this to the Linux API container.
+MetaTrader5>=5.0.45
