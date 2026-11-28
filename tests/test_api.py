@@ -103,3 +103,72 @@ def test_paper_daily_loss_gate(monkeypatch, tmp_path):
       "tick_size":.0001,"tick_value_per_lot":10,"volume_min":.01,"volume_max":100,
       "volume_step":.01,"estimated_cost_per_lot":0}
     assert client.post("/paper/orders",json=payload,headers=headers).status_code==409
+
+
+def test_unrealized_daily_loss_blocks_new_paper_orders(monkeypatch, tmp_path):
+    from core.paper_ledger import PaperLedger
+    import main
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    monkeypatch.setattr(main, "paper_ledger", ledger)
+    monkeypatch.setattr(settings, "KILL_SWITCH_TOKEN", "paper-secret")
+    headers = {"X-Admin-Token": "paper-secret"}
+    ledger.get_or_set_day_start_equity(__import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat(), 1000)
+    ledger.create_position(symbol="EURUSD", side="long", volume_lots=1, entry_price=1.1,
+        stop_price=1.09, target_price=None, tick_size=.0001, tick_value_per_lot=10,
+        commission_per_lot=0, risk_budget=10, estimated_loss=10)
+    ledger.update_marks({"EURUSD": 1.096})
+    payload = {"symbol":"GBPUSD","side":"long","equity":1000,"day_start_equity":1000,
+      "risk_fraction":.01,"entry_price":1.1,"stop_price":1.099,
+      "tick_size":.0001,"tick_value_per_lot":10,"volume_min":.01,"volume_max":100,
+      "volume_step":.01,"estimated_cost_per_lot":0}
+    response = client.post("/paper/orders", json=payload, headers=headers)
+    assert response.status_code == 409
+    assert "daily" in response.json()["detail"].lower()
+
+
+def test_missing_or_stale_marks_fail_closed(monkeypatch, tmp_path):
+    from core.paper_ledger import PaperLedger
+    import main
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    monkeypatch.setattr(main, "paper_ledger", ledger)
+    monkeypatch.setattr(settings, "KILL_SWITCH_TOKEN", "paper-secret")
+    headers = {"X-Admin-Token": "paper-secret"}
+    ledger.create_position(symbol="EURUSD", side="long", volume_lots=.1, entry_price=1.1,
+        stop_price=1.09, target_price=None, tick_size=.0001, tick_value_per_lot=10,
+        commission_per_lot=0, risk_budget=1, estimated_loss=1)
+    response = client.get("/paper/risk?day_start_equity=1000", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["mark_data_valid"] is False
+    assert response.json()["new_orders_allowed"] is False
+
+
+def test_aggregate_open_risk_cap_blocks_second_position(monkeypatch, tmp_path):
+    from core.paper_ledger import PaperLedger
+    import main
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    monkeypatch.setattr(main, "paper_ledger", ledger)
+    monkeypatch.setattr(settings, "KILL_SWITCH_TOKEN", "paper-secret")
+    headers = {"X-Admin-Token": "paper-secret"}
+    ledger.create_position(symbol="EURUSD", side="long", volume_lots=.1, entry_price=1.1,
+        stop_price=1.09, target_price=None, tick_size=.0001, tick_value_per_lot=10,
+        commission_per_lot=0, risk_budget=15, estimated_loss=15)
+    ledger.update_marks({"EURUSD": 1.1})
+    payload = {"symbol":"GBPUSD","side":"long","equity":1000,"day_start_equity":1000,
+      "risk_fraction":.01,"entry_price":1.1,"stop_price":1.099,
+      "tick_size":.0001,"tick_value_per_lot":10,"volume_min":.01,"volume_max":100,
+      "volume_step":.01,"estimated_cost_per_lot":0}
+    response = client.post("/paper/orders", json=payload, headers=headers)
+    assert response.status_code == 409
+    assert "aggregate" in response.json()["detail"].lower()
+
+
+def test_marks_endpoint_and_audit_events(monkeypatch, tmp_path):
+    from core.paper_ledger import PaperLedger
+    import main
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    monkeypatch.setattr(main, "paper_ledger", ledger)
+    monkeypatch.setattr(settings, "KILL_SWITCH_TOKEN", "paper-secret")
+    response = client.post("/paper/marks", json={"marks":{"EURUSD":1.101}}, headers={"X-Admin-Token":"paper-secret"})
+    assert response.status_code == 200
+    assert response.json()["broker_order_sent"] is False
+    assert any(event["event_type"] == "mark_updated" for event in ledger.recent_events())
