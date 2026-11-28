@@ -1,6 +1,7 @@
 """Olympus FX API — research and paper-trading only; no broker orders."""
 import logging
 import hmac
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
@@ -15,6 +16,7 @@ from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from services.mt5_exness import ExnessMT5Gateway, MT5GatewayError, LiveExecutionDisabled
+from services.mt5_market_data import MT5MarketDataService, MT5MarketDataError
 from core.paper_ledger import PaperLedger
 from core.autonomy import PolymorphicCoordinator, LearningJournal
 
@@ -335,6 +337,44 @@ async def exness_mt5_symbol(symbol: str, x_admin_token: str | None = Header(defa
     try:
         return _exness_mt5_gateway.symbol_metadata(symbol.upper())
     except MT5GatewayError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    finally:
+        _exness_mt5_gateway.shutdown()
+
+_exness_mt5_market_data = MT5MarketDataService(
+    _exness_mt5_gateway,
+    symbol_map={
+        "EURUSD": os.getenv("MT5_SYMBOL_EURUSD", "EURUSD"),
+        "GBPUSD": os.getenv("MT5_SYMBOL_GBPUSD", "GBPUSD"),
+    },
+)
+
+@app.get("/broker/exness/mt5/candles/{symbol}/{timeframe}")
+async def exness_mt5_candles(
+    symbol: str, timeframe: str,
+    count: int = Query(default=500, ge=50, le=5000),
+    x_admin_token: str | None = Header(default=None),
+):
+    """Read-only completed MT5 candles for approved Olympus FX symbols."""
+    _require_admin(x_admin_token)
+    try:
+        return _exness_mt5_market_data.fetch_completed_candles(symbol, timeframe.upper(), count)
+    except (MT5MarketDataError, MT5GatewayError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    finally:
+        _exness_mt5_gateway.shutdown()
+
+@app.get("/broker/exness/mt5/research/{symbol}")
+async def exness_mt5_research_snapshot(
+    symbol: str,
+    count: int = Query(default=500, ge=50, le=5000),
+    x_admin_token: str | None = Header(default=None),
+):
+    """Fetch H4/H1/M15 completed bars and build leakage-safe research snapshots."""
+    _require_admin(x_admin_token)
+    try:
+        return _exness_mt5_market_data.build_research_snapshot(symbol, count=count)
+    except (MT5MarketDataError, MT5GatewayError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     finally:
         _exness_mt5_gateway.shutdown()
