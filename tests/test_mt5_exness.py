@@ -52,3 +52,11 @@ def test_demo_orders_disabled_by_default_and_live_always_blocked(tmp_path):
             side="buy", stop_loss=1.0, take_profit=1.2)
     with pytest.raises(LiveExecutionDisabled):
         gateway.submit_live_order(symbol="EURUSD")
+
+
+def test_read_only_mt5_api_routes_require_admin_token():
+    from fastapi.testclient import TestClient
+    from main import app
+    client = TestClient(app)
+    assert client.get("/broker/exness/mt5/status").status_code == 401
+    assert client.get("/broker/exness/mt5/symbol/EURUSD").status_code == 401
