@@ -110,6 +110,70 @@ class PaperLedger:
             row = db.execute("SELECT * FROM paper_positions WHERE id=?", (position_id,)).fetchone()
         return self._serialize(row)
 
+    def create_position_guarded(self, *, day_start_iso, daily_loss_limit, portfolio_risk_limit,
+                                max_mark_age_seconds=60, **position):
+        """Atomically enforce daily and aggregate risk gates before recording a paper position."""
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        position_id = str(uuid.uuid4())
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            realized_row = db.execute(
+                "SELECT COALESCE(SUM(realized_pnl),0) AS pnl FROM paper_positions "
+                "WHERE status='closed' AND closed_at>=?", (day_start_iso,)
+            ).fetchone()
+            realized = float(realized_row["pnl"])
+            open_rows = db.execute(
+                "SELECT * FROM paper_positions WHERE status='open'"
+            ).fetchall()
+            open_risk = sum(float(row["estimated_loss"]) for row in open_rows)
+            unrealized = 0.0
+            missing = []
+            for row in open_rows:
+                mark = db.execute(
+                    "SELECT mark_price, observed_at FROM paper_marks WHERE symbol=?",
+                    (row["symbol"],)
+                ).fetchone()
+                if not mark:
+                    missing.append(row["symbol"])
+                    continue
+                try:
+                    age = (now_dt - datetime.fromisoformat(mark["observed_at"])).total_seconds()
+                except (ValueError, TypeError):
+                    age = max_mark_age_seconds + 1
+                if age < -5 or age > max_mark_age_seconds:
+                    missing.append(row["symbol"])
+                    continue
+                direction = 1 if row["side"] == "long" else -1
+                gross = ((float(mark["mark_price"]) - float(row["entry_price"])) /
+                         float(row["tick_size"]) * float(row["tick_value_per_lot"]) *
+                         float(row["volume_lots"]) * direction)
+                unrealized += gross - float(row["commission_per_lot"]) * float(row["volume_lots"])
+            if missing:
+                raise ValueError("Open positions lack fresh mark prices; risk cannot be verified")
+            if realized + unrealized <= -daily_loss_limit:
+                raise ValueError("Daily realized plus unrealized loss limit reached")
+            if open_risk + float(position["estimated_loss"]) > portfolio_risk_limit:
+                raise ValueError("Aggregate open-position risk would exceed 2% of current equity")
+            db.execute("""
+                INSERT INTO paper_positions
+                (id,symbol,side,volume_lots,entry_price,stop_price,target_price,
+                 tick_size,tick_value_per_lot,commission_per_lot,risk_budget,
+                 estimated_loss,status,opened_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (position_id, position["symbol"], position["side"], position["volume_lots"],
+                  position["entry_price"], position["stop_price"], position["target_price"],
+                  position["tick_size"], position["tick_value_per_lot"], position["commission_per_lot"],
+                  position["risk_budget"], position["estimated_loss"], "open", now))
+            self._event(db, "position_opened", position_id, {
+                "symbol": position["symbol"], "side": position["side"],
+                "volume_lots": position["volume_lots"], "entry_price": position["entry_price"],
+                "stop_price": position["stop_price"], "risk_budget": position["risk_budget"],
+                "estimated_loss": position["estimated_loss"],
+            }, now)
+            row = db.execute("SELECT * FROM paper_positions WHERE id=?", (position_id,)).fetchone()
+        return self._serialize(row)
+
     def get_position(self, position_id):
         with self._db() as db:
             return self._serialize(db.execute(
