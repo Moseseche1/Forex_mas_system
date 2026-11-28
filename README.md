@@ -49,6 +49,7 @@ pytest -q
 - `GET /paper/risk?day_start_equity=1000` — realized + mark-to-market P&L, open risk, and daily loss-halt status
 - `GET /paper/events` — append-only-style audit event history (paper actions and mark updates)
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
+- `GET /broker/exness/mt5/status`, `/broker/exness/mt5/symbol/{symbol}` — authenticated, read-only Exness MT5 demo account and contract metadata; requires Windows MT5 host and Exness DEMO credentials
 
 ## Multi-agent research
 The initial ensemble is deterministic and explainable: market-intelligence (EMA trend), quantitative-research (RSI momentum), market-regime, volatility and risk specialists feed portfolio consensus; the executive role reports the result. The analysis runs only when requested. No continuous background agents, autonomous LLM loop or broker execution worker is active.
