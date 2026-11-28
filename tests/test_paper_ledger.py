@@ -29,3 +29,21 @@ def test_daily_equity_baseline_is_immutable(tmp_path):
     assert ledger.get_or_set_day_start_equity("2026-11-11",1000)==1000
     assert ledger.get_or_set_day_start_equity("2026-11-11",5000)==1000
     assert ledger.get_or_set_day_start_equity("2026-11-12",5000)==5000
+
+
+def test_mark_to_market_and_event_audit(tmp_path):
+    ledger = PaperLedger(str(tmp_path / "paper.sqlite3"))
+    position = ledger.create_position(
+        symbol="EURUSD", side="long", volume_lots=.1, entry_price=1.1,
+        stop_price=1.09, target_price=None, tick_size=.0001,
+        tick_value_per_lot=10, commission_per_lot=0, risk_budget=1,
+        estimated_loss=1
+    )
+    ledger.update_marks({"EURUSD": 1.099})
+    snapshot = ledger.risk_snapshot("2000-01-01T00:00:00+00:00")
+    assert snapshot["mark_data_valid"] is True
+    assert snapshot["unrealized_pnl"] == pytest.approx(-1.0)
+    assert snapshot["open_risk"] == pytest.approx(1.0)
+    event_types = [event["event_type"] for event in ledger.recent_events()]
+    assert "position_opened" in event_types
+    assert "mark_updated" in event_types
