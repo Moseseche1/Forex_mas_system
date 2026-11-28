@@ -277,6 +277,11 @@ async def update_paper_marks(request: PaperMarksRequest, x_admin_token: str | No
     return {"mode": "paper", "observed_at": observed_at, "symbols_updated": len(request.marks),
             "broker_order_sent": False}
 
+@app.get("/paper/events")
+async def paper_event_history(limit: int = Query(default=100, ge=1, le=1000), x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    return {"mode": "paper", "events": paper_ledger.recent_events(limit), "broker_order_sent": False}
+
 @app.get("/paper/risk")
 async def paper_risk_status(day_start_equity: float = Query(gt=0), x_admin_token: str | None = Header(default=None)):
     _require_admin(x_admin_token)
