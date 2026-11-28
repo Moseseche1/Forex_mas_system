@@ -10,7 +10,8 @@ This release is **research/paper-only**. It does not submit broker orders. Legac
 - Position sizing from broker tick economics, rounding volume down and rejecting a minimum lot that breaches the risk budget.
 - OHLC backtesting with next-bar entries, spread, slippage, commission included in position sizing and conservative stop-first handling when both stop and target are touched.
 - CSV historical-price ingestion with OHLC and strictly increasing ISO timestamp validation.
-- Optional OANDA read-only quotes and completed candles. Configure `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, and optionally `OANDA_API_URL`. Practice API is the default. No order endpoints are implemented.
+- Optional OANDA read-only quotes and completed candles. Configure `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, and optionally `OANDA_API_URL`. Practice API is the default. No OANDA order endpoints are implemented.
+- Optional Exness MT5 Windows gateway: read-only account/symbol access for confirmed Exness DEMO accounts; demo order method is opt-in and defaults off. REAL accounts are rejected unconditionally.
 
 ## Run locally
 ```bash
@@ -57,6 +58,14 @@ The backtester is a research baseline, not evidence of a profitable strategy. Su
 
 ## Paper ledger access and risk boundaries
 Paper ledger routes require the configured KILL_SWITCH_TOKEN in the X-Admin-Token header. The first operator-declared day-start equity supplied for each UTC date is persisted and cannot be increased by later requests; it is not broker-verified. Open positions require marks no older than 60 seconds for risk checks; missing or stale marks block new paper positions. Daily loss checks include realized plus mark-to-market P&L. Aggregate open stop-risk plus the proposed position is capped at 2% of current equity. The per-trade risk ceiling remains 1%, and the daily loss halt is hard-capped at 3%. Mark prices are supplied explicitly; this endpoint does not fetch or verify market prices.
+
+## Exness MT5 gateway
+The optional `services/mt5_exness.py` gateway is designed to run on the Windows machine with the official Exness MT5 terminal. Install `requirements-mt5.txt` on that Windows host only. Copy `.env.mt5.example` to a private environment file and supply demo credentials outside source control. The gateway verifies the connected account server and MT5 account trade mode; it refuses REAL accounts. Read-only connection is separate from demo order submission. Demo orders remain disabled unless `MT5_ENABLE_DEMO_ORDERS=true` is explicitly configured. Each demo request requires a unique client order ID and is journaled before submission to reduce duplicate-order risk. This is an initial gateway implementation and has not yet been validated against a real Exness terminal; use a demo account only.
+
+There is intentionally no live-execution environment switch. `submit_live_order` always raises a hard-block exception. Do not add live credentials or enable live trading in this branch.
+
+## Strategy recommendation
+See [docs/STRATEGY_RESEARCH_POLICY.md](docs/STRATEGY_RESEARCH_POLICY.md) for the regime-adaptive ensemble, specialist roles, conservative risk policy and walk-forward validation protocol.
 
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
