@@ -16,6 +16,7 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from services.mt5_exness import ExnessMT5Gateway, MT5GatewayError, LiveExecutionDisabled
 from core.paper_ledger import PaperLedger
+from core.autonomy import PolymorphicCoordinator, LearningJournal
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -26,6 +27,7 @@ class Runtime:
         self.running=False; self.started_at=None; self.cycles_completed=0; self.last_error=None
 runtime=Runtime()
 paper_ledger=PaperLedger(settings.PAPER_LEDGER_PATH)
+autonomy_learning_journal=LearningJournal()
 @asynccontextmanager
 async def lifespan(app:FastAPI):
     logger.info("Olympus FX ready in paper-only mode")
@@ -143,6 +145,26 @@ class AgentAnalysisRequest(BaseModel):
 async def analyze_agents(request:AgentAnalysisRequest):
     try: return analyze_market(**request.model_dump())
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
+
+class AutonomyEvaluationRequest(BaseModel):
+    context: dict[str, Any]
+
+@app.post("/autonomy/evaluate")
+async def autonomy_evaluate(request: AutonomyEvaluationRequest,
+                            x_admin_token: str | None = Header(default=None)):
+    """Evaluate regime-selected specialist proposals; never submits broker orders."""
+    _require_admin(x_admin_token)
+    try:
+        return PolymorphicCoordinator().evaluate(request.context)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+@app.get("/autonomy/learning/recent")
+async def autonomy_learning_recent(limit: int = Query(default=50, ge=1, le=500),
+                                   x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    return {"evaluations": autonomy_learning_journal.recent(limit),
+            "automatic_promotion": False, "live_execution_enabled": False}
 
 @app.get("/market/status")
 async def market_status():
