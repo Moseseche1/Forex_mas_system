@@ -90,3 +90,13 @@ def test_unknown_staleness_fails_closed():
     result = PolymorphicCoordinator(RiskGovernor()).evaluate(context)
     assert result["decision"] == "no_trade"
     assert "market_data_stale_or_unknown" in result["risk_vetoes"]
+
+
+def test_missing_risk_telemetry_fails_closed():
+    context = safe_context()
+    context.pop("proposed_risk_fraction")
+    context.pop("aggregate_open_risk_fraction")
+    result = PolymorphicCoordinator().evaluate(context)
+    assert result["decision"] == "no_trade"
+    assert "per_trade_risk_missing_or_limit" in result["risk_vetoes"]
+    assert "aggregate_risk_missing_or_limit" in result["risk_vetoes"]
