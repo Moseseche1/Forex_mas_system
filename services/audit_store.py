@@ -43,6 +43,7 @@ def append_event(event_type: str, payload: dict[str,Any], trace_id: str) -> dict
     now=datetime.now(timezone.utc).isoformat()
     event_id=hashlib.sha256(f"{now}:{trace_id}:{event_type}:{_canonical(payload)}".encode()).hexdigest()
     with _connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         previous=db.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
         previous_hash=previous["event_hash"] if previous else GENESIS
         body={"event_id":event_id,"created_at":now,"event_type":event_type,"trace_id":trace_id,
