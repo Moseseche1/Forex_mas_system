@@ -43,6 +43,7 @@ pytest -q
 - `POST /signals/ema-crossover` — deterministic research signals
 - `POST /agents/analyze` — explainable specialist-agent consensus and risk veto
 - `POST /intelligence/route` — multi-provider structured advisory consensus (requires at least two configured providers)
+- `POST /safety/release-evaluation` — fail-closed evaluation of future autonomous-release evidence; never enables live execution
 - `POST /operator/analyze` — read-only OANDA candle analysis with deterministic specialists and optional model consensus
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
 
@@ -54,6 +55,10 @@ The `/operator` page provides browser-based speech-to-text where supported and t
 
 ## Multi-agent research
 The initial ensemble is deterministic and explainable: market-intelligence (EMA trend), quantitative-research (RSI momentum), market-regime, volatility and risk specialists feed portfolio consensus; the executive role reports the result. The analysis runs only when requested. No continuous background agents, autonomous LLM loop or broker execution worker is active.
+
+## Autonomous release gates
+
+The safety-gate evaluator is intentionally stricter than a backtest pass. Its proposed evidence thresholds include at least 90 forward-test days and 300 trades, positive net expectancy of at least 0.10R, profit factor of at least 1.20, forward maximum drawdown no greater than 3%, broker reconciliation of at least 99.9%, passing stress tests, independent review and one-time operator release approval. These are engineering acceptance thresholds, not a guarantee of future returns. A passing evaluation only qualifies the system for a separate release review; live execution remains disabled and no broker order endpoint exists.
 
 ## Backtesting caveats
 The backtester is a research baseline, not evidence of a profitable strategy. Supply broker-correct tick size/value, lot constraints, account-currency conversion, spread, commission and slippage. It does not yet model swaps, financing, partial fills, variable spreads, latency, margin liquidation, multi-currency conversion or portfolio-level correlated exposure. Results must be independently reconciled with broker data before use.
