@@ -16,6 +16,8 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
 from core.safety_gates import evaluate_safety_gates
+from services.audit_store import append_event, recent_events, recall, verify_chain
+from orchestration.supervisor import supervisor
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -95,7 +97,7 @@ async def root()->dict[str,Any]:
 async def health(): return {"status":"ok","api":"healthy","timestamp":_now()}
 @app.get("/status")
 async def status():
-    return {"system_running":runtime.running,"trading_mode":"paper","live_trading_enabled":False,
+    return {"system_running":runtime.running,"supervisor_paused":supervisor.paused,"cycles_completed":supervisor.cycles_completed,"trading_mode":"paper","live_trading_enabled":False,
       "total_agents":len(AGENT_ROLES),"active_agents":0,"configured_agents":len(AGENT_ROLES),"execution_workers_active":False,
       "agents":[{"agent_id":i,"role":role,"active":False,"state":"on_demand_research_only","orders_submitted":0} for i,role in enumerate(AGENT_ROLES)],
       "cycles_completed":runtime.cycles_completed,"started_at":runtime.started_at,"last_error":runtime.last_error,"timestamp":_now()}
@@ -276,3 +278,41 @@ document.getElementById('run').onclick=async()=>{
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Olympus FX</title><style>body{font:16px system-ui;background:#0b1220;color:#e7edf7;margin:0;padding:32px}main{max-width:900px;margin:auto}section{background:#172338;padding:24px;border-radius:16px}.pill{display:inline-block;padding:6px 12px;border-radius:20px;background:#244b43}a{color:#9cc7ff}</style></head><body><main><h1>OLYMPUS FX</h1><p>Multi-agent forex research platform</p><section><span class="pill">PAPER MODE ONLY</span><h2>Execution safeguard</h2><p>Live broker order submission is disabled. No trades are sent from this service.</p><p><a href="/health">Health</a> · <a href="/status">Status</a> · <a href="/docs">API docs</a></p></section></main></body></html>"""
+
+
+class OrchestrationRequest(BaseModel):
+    symbol:str=Field(default="EURUSD",min_length=6,max_length=6)
+    granularity:str=Field(default="M5")
+    count:int=Field(default=300,ge=30,le=1000)
+    risk_fraction:float=Field(default=.01,gt=0,le=.01)
+    current_drawdown:float=Field(default=0,ge=0,lt=1)
+
+@app.post("/orchestration/cycle")
+async def orchestration_cycle(request:OrchestrationRequest):
+    try:
+        candles=await market_data_service.get_historical_data(request.symbol,request.granularity,request.count)
+        return await supervisor.run_cycle({"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],"source":"OANDA","read_only":True},closes=[bar["close"] for bar in candles],risk_fraction=request.risk_fraction,current_drawdown=request.current_drawdown)
+    except MarketDataUnavailable as exc: raise HTTPException(status_code=503,detail=str(exc))
+    except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
+    except Exception:
+        logger.exception("Supervised orchestration cycle failed")
+        raise HTTPException(status_code=502,detail="Orchestration cycle failed")
+
+@app.post("/orchestration/pause")
+async def orchestration_pause(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    return supervisor.pause("authenticated_operator_pause")
+
+@app.post("/orchestration/resume")
+async def orchestration_resume(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    return supervisor.resume("authenticated_operator_resume")
+
+@app.get("/audit/events")
+async def audit_events(limit:int=50,trace_id:str|None=None): return {"events":recent_events(limit,trace_id)}
+
+@app.get("/audit/memory")
+async def audit_memory(subject:str|None=None,limit:int=50): return {"memories":recall(subject,limit)}
+
+@app.get("/audit/verify")
+async def audit_verify(): return verify_chain()
