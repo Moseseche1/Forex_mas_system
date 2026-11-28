@@ -4,13 +4,14 @@
 This release is **research/paper-only**. It does not submit broker orders. Legacy MT5 execution modules are disabled compatibility shims. Do not add broker credentials to GitHub or the API container.
 
 ## Capabilities
-- FastAPI health, status and dashboard endpoints.
+- FastAPI health, status, dashboard and Jarvis-style voice/text operator console endpoints.
 - Seven role-labelled, deterministic research roles exposed on demand; there is no continuous agent worker or autonomous LLM loop.
 - Deterministic EMA crossover and RSI calculations.
 - Position sizing from broker tick economics, rounding volume down and rejecting a minimum lot that breaches the risk budget.
 - OHLC backtesting with next-bar entries, spread, slippage, commission included in position sizing and conservative stop-first handling when both stop and target are touched.
 - CSV historical-price ingestion with OHLC and strictly increasing ISO timestamp validation.
 - Optional OANDA read-only quotes and completed candles. Configure `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, and optionally `OANDA_API_URL`. Practice API is the default. No order endpoints are implemented.
+- Optional multi-provider advisory routing across xAI/Grok, OpenAI and Anthropic. Configure at least two provider API keys to enable model consensus. Provider outputs are research-only and cannot submit orders.
 
 ## Run locally
 ```bash
@@ -21,7 +22,7 @@ pip install -r requirements.txt
 cp .env.example .env
 uvicorn main:app --reload
 ```
-Open `http://localhost:8000/dashboard` or `/docs`.
+Open `http://localhost:8000/dashboard`, `/operator` for the voice/text console, or `/docs`.
 
 ## Docker
 ```bash
@@ -35,13 +36,21 @@ pytest -q
 ```
 
 ## API
-- `GET /health`, `GET /status`, `GET /agent/{id}`
+- `GET /health`, `GET /status`, `GET /agent/{id}`, `GET /operator`
 - `POST /start`, `POST /stop`, `POST /kill` (kill requires `X-Admin-Token`)
 - `POST /risk/position-size` — risk-limited lot sizing
 - `POST /backtest` — deterministic OHLC simulation, no broker interaction
 - `POST /signals/ema-crossover` — deterministic research signals
 - `POST /agents/analyze` — explainable specialist-agent consensus and risk veto
+- `POST /intelligence/route` — multi-provider structured advisory consensus (requires at least two configured providers)
+- `POST /operator/analyze` — read-only OANDA candle analysis with deterministic specialists and optional model consensus
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
+
+## Optional AI providers
+
+Set `XAI_API_KEY`, `OPENAI_API_KEY`, and/or `ANTHROPIC_API_KEY` in the local `.env` file. Configure the model names with `XAI_MODEL`, `OPENAI_MODEL`, and `ANTHROPIC_MODEL`. At least two providers must return valid, aligned, adequate-quality opinions before a directional research consensus is reported. Missing providers, disagreement, low-quality data, provider errors, or a provider `no_trade` veto result in no trade. Never commit `.env` or API keys.
+
+The `/operator` page provides browser-based speech-to-text where supported and text entry, plus spoken summaries where browser speech synthesis is available. Voice recognition support varies by browser. It is a command interface for market analysis, not an unrestricted desktop agent.
 
 ## Multi-agent research
 The initial ensemble is deterministic and explainable: market-intelligence (EMA trend), quantitative-research (RSI momentum), market-regime, volatility and risk specialists feed portfolio consensus; the executive role reports the result. The analysis runs only when requested. No continuous background agents, autonomous LLM loop or broker execution worker is active.
