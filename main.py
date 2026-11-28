@@ -15,6 +15,7 @@ from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
+from core.safety_gates import evaluate_safety_gates
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -175,6 +176,10 @@ class OperatorAnalysisRequest(BaseModel):
             raise ValueError("Symbol must be a six-letter FX pair")
         return self
 
+@app.post("/safety/release-evaluation")
+async def safety_release_evaluation(evidence:dict[str,Any]):
+    return evaluate_safety_gates(evidence)
+
 @app.post("/intelligence/route")
 async def intelligence_route(payload:dict[str,Any]):
     try:
@@ -246,7 +251,7 @@ document.getElementById('voice').onclick=()=>{
  const rec=new SR();rec.lang='en-US';rec.interimResults=false;rec.maxAlternatives=1;
  msg.textContent='Listening…';rec.onresult=e=>{
    const words=e.results[0][0].transcript.toUpperCase();
-   const pair=words.match(/\b[A-Z]{6}\b/);const tf=words.match(/\b(M1|M5|M15|M30|H1|H4|D1|D)\b/);
+   const pair=words.match(/\\b[A-Z]{6}\b/);const tf=words.match(/\\b(M1|M5|M15|M30|H1|H4|D1|D)\b/);
    if(pair)document.getElementById('symbol').value=pair[0];
    if(tf)document.getElementById('tf').value=tf[0]==='D1'?'D':tf[0];
    msg.textContent='Recognized: '+words+'. Check the fields, then press Analyze market.';
