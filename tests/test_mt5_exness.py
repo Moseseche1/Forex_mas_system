@@ -60,3 +60,5 @@ def test_read_only_mt5_api_routes_require_admin_token():
     client = TestClient(app)
     assert client.get("/broker/exness/mt5/status").status_code == 401
     assert client.get("/broker/exness/mt5/symbol/EURUSD").status_code == 401
+    assert client.get("/broker/exness/mt5/candles/EURUSD/M15").status_code == 401
+    assert client.get("/broker/exness/mt5/research/EURUSD").status_code == 401
