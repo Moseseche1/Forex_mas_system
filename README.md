@@ -61,8 +61,8 @@ Paper ledger routes require the configured KILL_SWITCH_TOKEN in the X-Admin-Toke
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
 2. Add robust account-currency conversion and broker contract metadata for each symbol.
-3. Extend the SQLite paper ledger with mark-to-market valuation, event audit records, and broker-specific fill modelling.
-4. Add portfolio exposure/correlation and daily loss circuit breakers.
+3. Add broker-verified account-equity baselines, broker-specific fill modelling, and mark-price provenance checks.
+4. Add currency-level exposure/correlation controls; the current 2% gross open-risk cap is not a correlation model.
 5. Expand the on-demand specialist analysis into a supervised orchestration service with durable state, scheduling, audit events and failure recovery.
 6. Run out-of-sample and walk-forward research with multiple market regimes.
 7. Only after independent review, consider a separately isolated MT5 Windows worker. It must have its own hard risk gate, idempotency, reconciliation, kill switch and explicit operator enablement.
