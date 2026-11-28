@@ -198,16 +198,26 @@ class PaperOrderRequest(BaseModel):
 class PaperCloseRequest(BaseModel):
     exit_price: float = Field(gt=0)
 
+class PaperMarksRequest(BaseModel):
+    marks: dict[str, float] = Field(min_length=1, max_length=100)
+    @model_validator(mode="after")
+    def validate_marks(self):
+        if any(price <= 0 for price in self.marks.values()):
+            raise ValueError("mark prices must be positive")
+        return self
+
 @app.post("/paper/orders")
 async def create_paper_order(request: PaperOrderRequest, x_admin_token: str | None = Header(default=None)):
     _require_admin(x_admin_token)
     now = datetime.now(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     day_equity = paper_ledger.get_or_set_day_start_equity(day_start[:10], request.day_start_equity)
-    realized_today = paper_ledger.realized_pnl_since(day_start)
+    risk_state = paper_ledger.risk_snapshot(day_start, max_mark_age_seconds=60)
     daily_loss_limit = day_equity * settings.MAX_DRAWDOWN
-    if realized_today <= -daily_loss_limit:
-        raise HTTPException(status_code=409, detail="Daily paper loss limit reached; new positions are blocked")
+    if not risk_state["mark_data_valid"]:
+        raise HTTPException(status_code=409, detail="Open positions lack fresh mark prices; risk cannot be verified")
+    if risk_state["total_pnl"] <= -daily_loss_limit:
+        raise HTTPException(status_code=409, detail="Daily realized plus unrealized loss limit reached")
     try:
         sizing = size_position(
             equity=request.equity,
@@ -226,6 +236,9 @@ async def create_paper_order(request: PaperOrderRequest, x_admin_token: str | No
         raise HTTPException(status_code=422, detail=str(exc))
     if not sizing.approved:
         raise HTTPException(status_code=409, detail=sizing.reason)
+    portfolio_risk_limit = request.equity * 0.02
+    if risk_state["open_risk"] + sizing.estimated_loss > portfolio_risk_limit:
+        raise HTTPException(status_code=409, detail="Aggregate open-position risk would exceed 2% of current equity")
     position = paper_ledger.create_position(
         symbol=request.symbol.upper(), side=request.side,
         volume_lots=sizing.volume_lots, entry_price=request.entry_price,
@@ -254,17 +267,29 @@ async def close_paper_position(position_id: str, request: PaperCloseRequest, x_a
         raise HTTPException(status_code=404, detail="Paper position not found")
     return {"mode":"paper","broker_order_sent":False,"position":position}
 
+@app.post("/paper/marks")
+async def update_paper_marks(request: PaperMarksRequest, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    try:
+        observed_at = paper_ledger.update_marks(request.marks)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"mode": "paper", "observed_at": observed_at, "symbols_updated": len(request.marks),
+            "broker_order_sent": False}
+
 @app.get("/paper/risk")
 async def paper_risk_status(day_start_equity: float = Query(gt=0), x_admin_token: str | None = Header(default=None)):
     _require_admin(x_admin_token)
-    now=datetime.now(timezone.utc)
-    day_start=now.replace(hour=0,minute=0,second=0,microsecond=0).isoformat()
-    day_equity=paper_ledger.get_or_set_day_start_equity(day_start[:10], day_start_equity)
-    realized=paper_ledger.realized_pnl_since(day_start)
-    return {"mode":"paper","realized_pnl_today":realized,"day_start_equity":day_equity,
-            "daily_loss_limit":day_equity*settings.MAX_DRAWDOWN,
-            "new_orders_allowed":realized > -(day_equity*settings.MAX_DRAWDOWN),
-            "live_trading_enabled":False}
+    now = datetime.now(timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    day_equity = paper_ledger.get_or_set_day_start_equity(day_start[:10], day_start_equity)
+    risk = paper_ledger.risk_snapshot(day_start, max_mark_age_seconds=60)
+    loss_limit = day_equity * settings.MAX_DRAWDOWN
+    loss_within_limit = risk["total_pnl"] is not None and risk["total_pnl"] > -loss_limit
+    return {"mode": "paper", **risk, "day_start_equity": day_equity,
+            "daily_loss_limit": loss_limit,
+            "new_orders_allowed": loss_within_limit and risk["mark_data_valid"],
+            "live_trading_enabled": False, "broker_order_sent": False}
 
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():
