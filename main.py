@@ -14,6 +14,7 @@ from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
+from integrations.model_router import route_analysis
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -160,6 +161,113 @@ async def market_candles(symbol:str,granularity:str="M5",count:int=500):
     except Exception:
         logger.exception("Historical market data request failed")
         raise HTTPException(status_code=502,detail="Market data provider unavailable")
+
+class OperatorAnalysisRequest(BaseModel):
+    symbol:str=Field(default="EURUSD",min_length=6,max_length=6)
+    granularity:str=Field(default="M5")
+    count:int=Field(default=300,ge=30,le=1000)
+
+    @model_validator(mode="after")
+    def validate_market_request(self):
+        if self.granularity not in {"M1","M5","M15","M30","H1","H4","D"}:
+            raise ValueError("Unsupported candle granularity")
+        if not self.symbol.isalpha():
+            raise ValueError("Symbol must be a six-letter FX pair")
+        return self
+
+@app.post("/intelligence/route")
+async def intelligence_route(payload:dict[str,Any]):
+    try:
+        return await route_analysis(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc))
+
+@app.post("/operator/analyze")
+async def operator_analyze(request:OperatorAnalysisRequest):
+    try:
+        candles=await market_data_service.get_historical_data(
+            request.symbol,request.granularity,request.count
+        )
+        closes=[bar["close"] for bar in candles]
+        deterministic=analyze_market(closes,risk_fraction=.01)
+        snapshot={
+            "symbol":request.symbol.upper(),
+            "timeframe":request.granularity,
+            "candles":candles[-60:],
+            "deterministic_research":deterministic,
+            "data_source":"OANDA",
+            "read_only":True
+        }
+        models=await route_analysis(snapshot)
+        return {
+            "symbol":request.symbol.upper(),
+            "timeframe":request.granularity,
+            "bars_received":len(candles),
+            "deterministic_research":deterministic,
+            "model_consensus":models,
+            "mode":"research_only",
+            "live_orders_sent":False
+        }
+    except MarketDataUnavailable as exc:
+        raise HTTPException(status_code=503,detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc))
+    except Exception:
+        logger.exception("Operator analysis failed")
+        raise HTTPException(status_code=502,detail="Analysis service unavailable")
+
+@app.get("/operator",response_class=HTMLResponse)
+async def operator_console():
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Olympus Jarvis Console</title>
+<style>
+:root{color-scheme:dark}body{font:16px system-ui;background:#09111f;color:#e8eef8;margin:0;padding:22px}
+main{max-width:850px;margin:auto}section{background:#142238;border:1px solid #263b59;border-radius:16px;padding:20px;margin:14px 0}
+h1{letter-spacing:.08em}input,select,button{font:inherit;padding:11px;border-radius:9px;border:1px solid #38506f;background:#0b1729;color:#fff}
+button{cursor:pointer;background:#234d70}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#07101d;padding:14px;border-radius:10px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.status{color:#8bd5b0}.hint{color:#aab9ce;font-size:.9rem}
+</style></head><body><main>
+<h1>OLYMPUS / JARVIS</h1><p class="status">RESEARCH MODE · BROKER ORDERS DISABLED</p>
+<section><h2>Voice + text command console</h2>
+<p class="hint">Enter a six-letter FX pair or use voice input. Example: “Analyze EURUSD on M5”. Browser speech recognition availability varies.</p>
+<div class="row"><input id="symbol" value="EURUSD" maxlength="6" aria-label="FX symbol">
+<select id="tf"><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option><option>D</option></select>
+<button id="voice">🎙 Voice input</button><button id="run">Analyze market</button></div>
+<p id="message" class="hint">Ready. Voice is converted to text; confirm the symbol and timeframe before analysis.</p>
+</section>
+<section><h2>Analysis output</h2><pre id="output">No analysis requested.</pre></section>
+<section><p class="hint">Voice recognition runs in your browser. No voice recording is uploaded by this page. Market analysis uses configured read-only OANDA data and optional model-provider API keys.</p><a href="/status">System status</a> · <a href="/docs">API documentation</a> · <a href="/dashboard">Basic dashboard</a></section>
+</main><script>
+const msg=document.getElementById('message'), out=document.getElementById('output');
+document.getElementById('voice').onclick=()=>{
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){msg.textContent='Speech recognition is not supported in this browser. Use the text fields.';return;}
+ const rec=new SR();rec.lang='en-US';rec.interimResults=false;rec.maxAlternatives=1;
+ msg.textContent='Listening…';rec.onresult=e=>{
+   const words=e.results[0][0].transcript.toUpperCase();
+   const pair=words.match(/\b[A-Z]{6}\b/);const tf=words.match(/\b(M1|M5|M15|M30|H1|H4|D1|D)\b/);
+   if(pair)document.getElementById('symbol').value=pair[0];
+   if(tf)document.getElementById('tf').value=tf[0]==='D1'?'D':tf[0];
+   msg.textContent='Recognized: '+words+'. Check the fields, then press Analyze market.';
+ };
+ rec.onerror=()=>msg.textContent='Voice input failed. Please use text input.';
+ rec.start();
+};
+document.getElementById('run').onclick=async()=>{
+ const symbol=document.getElementById('symbol').value.trim().toUpperCase();
+ const granularity=document.getElementById('tf').value;
+ if(!/^[A-Z]{6}$/.test(symbol)){msg.textContent='Enter a valid six-letter FX pair.';return;}
+ msg.textContent='Fetching read-only candles and requesting research consensus…';out.textContent='Working…';
+ try{
+  const response=await fetch('/operator/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,granularity,count:300})});
+  const data=await response.json();if(!response.ok)throw new Error(data.detail||'Analysis failed');
+  out.textContent=JSON.stringify(data,null,2);msg.textContent='Analysis complete. This system did not submit any broker orders.';
+  if('speechSynthesis'in window){const d=data.model_consensus?.decision||'no trade';speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance('Olympus analysis complete. Model consensus: '+d+'. No trades were placed.'));}
+ }catch(e){out.textContent=String(e);msg.textContent='Analysis unavailable. Check provider configuration and market data.';}
+};
+</script></body></html>"""
+
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Olympus FX</title><style>body{font:16px system-ui;background:#0b1220;color:#e7edf7;margin:0;padding:32px}main{max-width:900px;margin:auto}section{background:#172338;padding:24px;border-radius:16px}.pill{display:inline-block;padding:6px 12px;border-radius:20px;background:#244b43}a{color:#9cc7ff}</style></head><body><main><h1>OLYMPUS FX</h1><p>Multi-agent forex research platform</p><section><span class="pill">PAPER MODE ONLY</span><h2>Execution safeguard</h2><p>Live broker order submission is disabled. No trades are sent from this service.</p><p><a href="/health">Health</a> · <a href="/status">Status</a> · <a href="/docs">API docs</a></p></section></main></body></html>"""
