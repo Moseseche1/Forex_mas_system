@@ -116,6 +116,28 @@ class MT5MarketDataService:
 
         if not candles:
             raise MT5MarketDataError("No fully completed candles are available")
+        last_bar_close = candles[-1]["timestamp"] + duration
+        bar_age_seconds = max(0.0, (now - last_bar_close).total_seconds())
+        freshness_limit_seconds = duration.total_seconds() * 3
+        tick = mt5.symbol_info_tick(broker_symbol) if hasattr(mt5, "symbol_info_tick") else None
+        quote = None
+        quote_stale = True
+        if tick is not None and getattr(tick, "bid", 0) > 0 and getattr(tick, "ask", 0) >= getattr(tick, "bid", 0):
+            quote_time_msc = int(getattr(tick, "time_msc", 0))
+            quote_time = (datetime.fromtimestamp(quote_time_msc / 1000, tz=timezone.utc)
+                          if quote_time_msc > 0 else None)
+            quote_age = (max(0.0, (now - quote_time).total_seconds())
+                         if quote_time is not None else None)
+            quote_stale = quote_age is None or quote_age > 120
+            quote = {
+                "bid": float(tick.bid), "ask": float(tick.ask),
+                "spread": float(tick.ask - tick.bid),
+                "spread_points": (float(tick.ask - tick.bid) / float(info.point)
+                                  if getattr(info, "point", 0) else None),
+                "time": quote_time.isoformat() if quote_time else None,
+                "age_seconds": quote_age, "stale": quote_stale,
+            }
+
         return {
             "broker": "Exness",
             "platform": "MT5",
@@ -129,6 +151,12 @@ class MT5MarketDataService:
             "requested_count": count,
             "returned_count": len(candles),
             "completed_bars_only": True,
+            "latest_bar_close_time": last_bar_close.isoformat(),
+            "latest_bar_age_seconds": bar_age_seconds,
+            "data_stale": bar_age_seconds > freshness_limit_seconds,
+            "freshness_limit_seconds": freshness_limit_seconds,
+            "quote": quote,
+            "quote_stale": quote_stale,
             "read_only": True,
             "execution_authorized": False,
             "broker_order_sent": False,
@@ -148,6 +176,8 @@ class MT5MarketDataService:
             "broker": "Exness", "platform": "MT5", "account_mode": "demo",
             "symbol": logical_symbol.upper(),
             "timeframes": {tf: data["returned_count"] for tf, data in bundles.items()},
+            "data_stale": any(data["data_stale"] for data in bundles.values()),
+            "quote_stale": any(data["quote_stale"] for data in bundles.values()),
             "snapshot_count": len(snapshots),
             "snapshots": snapshots[-100:],
             "read_only": True, "execution_authorized": False,
