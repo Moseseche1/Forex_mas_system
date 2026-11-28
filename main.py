@@ -362,7 +362,7 @@ async def exness_mt5_candles(
     except (MT5MarketDataError, MT5GatewayError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     finally:
-        _exness_mt5_gateway.shutdown()
+        _exness_mt5_market_data.shutdown()
 
 @app.get("/broker/exness/mt5/research/{symbol}")
 async def exness_mt5_research_snapshot(
@@ -377,7 +377,7 @@ async def exness_mt5_research_snapshot(
     except (MT5MarketDataError, MT5GatewayError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     finally:
-        _exness_mt5_gateway.shutdown()
+        _exness_mt5_market_data.shutdown()
 
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():
