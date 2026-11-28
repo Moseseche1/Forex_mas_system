@@ -54,13 +54,15 @@ def make_rates(start_epoch=1767225600, count=60, step=900):
 
 def test_fetches_only_completed_bars_and_starts_at_position_one():
     now = datetime.fromtimestamp(1767225600 + 60 * 900, tz=timezone.utc)
-    mt5 = FakeMT5Rates(make_rates(count=60))
+    mt5 = FakeMT5Rates(make_rates(count=61))
     service = MT5MarketDataService(FakeGateway(mt5), clock=lambda: now)
-    result = service.fetch_completed_candles("EURUSD", "M15", 60)
+    result = service.fetch_completed_candles("EURUSD", "M15", 61)
     assert mt5.calls == [("EURUSD", mt5.TIMEFRAME_M15, 1, 60)]
     assert result["read_only"] is True
     assert result["broker_order_sent"] is False
     assert result["completed_bars_only"] is True
+    assert result["returned_count"] == 60
+    assert result["data_stale"] is False
     assert result["candles"][-1]["timestamp"].tzinfo is timezone.utc
 
 
