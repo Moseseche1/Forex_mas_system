@@ -14,6 +14,7 @@ from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
+from services.mt5_exness import ExnessMT5Gateway, MT5GatewayError, LiveExecutionDisabled
 from core.paper_ledger import PaperLedger
 
 logging.basicConfig(level=settings.LOG_LEVEL)
@@ -293,6 +294,28 @@ async def paper_risk_status(day_start_equity: float = Query(gt=0), x_admin_token
             "daily_loss_limit": loss_limit,
             "new_orders_allowed": loss_within_limit and risk["mark_data_valid"],
             "live_trading_enabled": False, "broker_order_sent": False}
+
+_exness_mt5_gateway = ExnessMT5Gateway()
+
+@app.get("/broker/exness/mt5/status")
+async def exness_mt5_status(x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    try:
+        return _exness_mt5_gateway.account_snapshot()
+    except MT5GatewayError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    finally:
+        _exness_mt5_gateway.shutdown()
+
+@app.get("/broker/exness/mt5/symbol/{symbol}")
+async def exness_mt5_symbol(symbol: str, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    try:
+        return _exness_mt5_gateway.symbol_metadata(symbol.upper())
+    except MT5GatewayError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    finally:
+        _exness_mt5_gateway.shutdown()
 
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():
