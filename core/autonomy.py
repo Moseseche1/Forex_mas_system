@@ -104,14 +104,18 @@ class RiskGovernor:
         spread = context.get("spread_pips")
         if not isinstance(spread, (int, float)) or spread < 0 or spread > self.max_spread_pips:
             reasons.append("spread_outside_policy")
-        trade = context.get("proposed_risk_fraction", 0.0)
-        aggregate = context.get("aggregate_open_risk_fraction", 0.0)
-        daily = context.get("daily_loss_fraction", 0.0)
-        weekly = context.get("weekly_loss_fraction", 0.0)
-        if not 0 <= trade <= self.max_trade_risk: reasons.append("per_trade_risk_limit")
-        if not 0 <= aggregate <= self.max_aggregate_risk: reasons.append("aggregate_risk_limit")
-        if not 0 <= daily < self.max_daily_loss: reasons.append("daily_loss_halt")
-        if not 0 <= weekly < self.max_weekly_loss: reasons.append("weekly_loss_halt")
+        trade = context.get("proposed_risk_fraction")
+        aggregate = context.get("aggregate_open_risk_fraction")
+        daily = context.get("daily_loss_fraction")
+        weekly = context.get("weekly_loss_fraction")
+        if not isinstance(trade, (int, float)) or not 0 <= trade <= self.max_trade_risk:
+            reasons.append("per_trade_risk_missing_or_limit")
+        if not isinstance(aggregate, (int, float)) or not 0 <= aggregate <= self.max_aggregate_risk:
+            reasons.append("aggregate_risk_missing_or_limit")
+        if not isinstance(daily, (int, float)) or not 0 <= daily < self.max_daily_loss:
+            reasons.append("daily_loss_missing_or_halt")
+        if not isinstance(weekly, (int, float)) or not 0 <= weekly < self.max_weekly_loss:
+            reasons.append("weekly_loss_missing_or_halt")
         return reasons
 
 
