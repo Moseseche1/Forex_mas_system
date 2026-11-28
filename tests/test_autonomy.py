@@ -87,7 +87,7 @@ def test_learning_journal_is_append_only_and_retrievable(tmp_path):
 def test_unknown_staleness_fails_closed():
     context = safe_context()
     context.pop("data_stale")
-    result = PolymorphicCoordinator(RiskGovernor()).evaluate(context)
+    result = PolymorphicCoordinator(governor=RiskGovernor()).evaluate(context)
     assert result["decision"] == "no_trade"
     assert "market_data_stale_or_unknown" in result["risk_vetoes"]
 
