@@ -44,7 +44,9 @@ pytest -q
 - `POST /paper/orders` — create a risk-sized simulated position in the durable SQLite ledger (never contacts a broker)
 - `GET /paper/positions` — list simulated positions; filter with `status=open|closed`
 - `POST /paper/positions/{id}/close` — close a simulated position at a supplied paper fill price
-- `GET /paper/risk?day_start_equity=1000` — realized daily P&L and daily loss-halt status
+- `POST /paper/marks` — record explicitly supplied mark prices for open paper positions (no market-data fetch)
+- `GET /paper/risk?day_start_equity=1000` — realized + mark-to-market P&L, open risk, and daily loss-halt status
+- `GET /paper/events` — append-only-style audit event history (paper actions and mark updates)
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
 
 ## Multi-agent research
@@ -54,7 +56,7 @@ The initial ensemble is deterministic and explainable: market-intelligence (EMA 
 The backtester is a research baseline, not evidence of a profitable strategy. Supply broker-correct tick size/value, lot constraints, account-currency conversion, spread, commission and slippage. It does not yet model swaps, financing, partial fills, variable spreads, latency, margin liquidation, multi-currency conversion or portfolio-level correlated exposure. Results must be independently reconciled with broker data before use.
 
 ## Paper ledger access and risk boundaries
-Paper ledger routes require the configured KILL_SWITCH_TOKEN in the X-Admin-Token header. The first day-start equity supplied for each UTC date is persisted and cannot be increased by later requests. The daily realized-loss halt is hard-capped at 3%; unrealized P&L is not yet included.
+Paper ledger routes require the configured KILL_SWITCH_TOKEN in the X-Admin-Token header. The first operator-declared day-start equity supplied for each UTC date is persisted and cannot be increased by later requests; it is not broker-verified. Open positions require marks no older than 60 seconds for risk checks; missing or stale marks block new paper positions. Daily loss checks include realized plus mark-to-market P&L. Aggregate open stop-risk plus the proposed position is capped at 2% of current equity. The per-trade risk ceiling remains 1%, and the daily loss halt is hard-capped at 3%. Mark prices are supplied explicitly; this endpoint does not fetch or verify market prices.
 
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
