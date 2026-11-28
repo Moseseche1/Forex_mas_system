@@ -212,12 +212,6 @@ async def create_paper_order(request: PaperOrderRequest, x_admin_token: str | No
     now = datetime.now(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     day_equity = paper_ledger.get_or_set_day_start_equity(day_start[:10], request.day_start_equity)
-    risk_state = paper_ledger.risk_snapshot(day_start, max_mark_age_seconds=60)
-    daily_loss_limit = day_equity * settings.MAX_DRAWDOWN
-    if not risk_state["mark_data_valid"]:
-        raise HTTPException(status_code=409, detail="Open positions lack fresh mark prices; risk cannot be verified")
-    if risk_state["total_pnl"] <= -daily_loss_limit:
-        raise HTTPException(status_code=409, detail="Daily realized plus unrealized loss limit reached")
     try:
         sizing = size_position(
             equity=request.equity,
@@ -236,17 +230,21 @@ async def create_paper_order(request: PaperOrderRequest, x_admin_token: str | No
         raise HTTPException(status_code=422, detail=str(exc))
     if not sizing.approved:
         raise HTTPException(status_code=409, detail=sizing.reason)
-    portfolio_risk_limit = request.equity * 0.02
-    if risk_state["open_risk"] + sizing.estimated_loss > portfolio_risk_limit:
-        raise HTTPException(status_code=409, detail="Aggregate open-position risk would exceed 2% of current equity")
-    position = paper_ledger.create_position(
-        symbol=request.symbol.upper(), side=request.side,
-        volume_lots=sizing.volume_lots, entry_price=request.entry_price,
-        stop_price=request.stop_price, target_price=request.target_price,
-        tick_size=request.tick_size, tick_value_per_lot=request.tick_value_per_lot,
-        commission_per_lot=request.commission_per_lot,
-        risk_budget=sizing.risk_budget, estimated_loss=sizing.estimated_loss,
-    )
+    try:
+        position = paper_ledger.create_position_guarded(
+            day_start_iso=day_start,
+            daily_loss_limit=day_equity * settings.MAX_DRAWDOWN,
+            portfolio_risk_limit=request.equity * 0.02,
+            max_mark_age_seconds=60,
+            symbol=request.symbol.upper(), side=request.side,
+            volume_lots=sizing.volume_lots, entry_price=request.entry_price,
+            stop_price=request.stop_price, target_price=request.target_price,
+            tick_size=request.tick_size, tick_value_per_lot=request.tick_value_per_lot,
+            commission_per_lot=request.commission_per_lot,
+            risk_budget=sizing.risk_budget, estimated_loss=sizing.estimated_loss,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     return {"mode":"paper","broker_order_sent":False,"day_start_equity":day_equity,"position":position,"sizing":asdict(sizing)}
 
 @app.get("/paper/positions")
