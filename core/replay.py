@@ -30,8 +30,16 @@ def run_historical_replay(bars: list[dict[str,Any]], **backtest_options) -> dict
     closes=[bar["close"] for bar in normalized]
     signals=ema_crossover(closes,12,26)
     fingerprint=hashlib.sha256(json.dumps(normalized,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
-    simulation=run_backtest(normalized,signals,**backtest_options)
+    defaults={"initial_equity":1000.0,"risk_fraction":.01,"stop_distance":.002,"reward_risk":2.0,
+        "tick_size":.0001,"tick_value_per_lot":10.0,"volume_min":.01,"volume_max":100.0,
+        "volume_step":.01,"spread":.0001,"slippage":.00002,"commission_per_lot":7.0}
+    simulation_config={**defaults,**backtest_options}
+    simulation_fingerprint=hashlib.sha256(json.dumps({"engine":"ema_crossover_12_26_replay_v1",
+        "dataset_sha256":fingerprint,"simulation_config":simulation_config},sort_keys=True,
+        separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    simulation=run_backtest(normalized,signals,**simulation_config)
     return {"engine":"ema_crossover_12_26_replay_v1","dataset_sha256":fingerprint,
+        "simulation_sha256":simulation_fingerprint,"simulation_config":simulation_config,
         "bar_count":len(normalized),"start_time":normalized[0]["timestamp"],"end_time":normalized[-1]["timestamp"],
         "signal_timing":"signal at bar close; entry at next bar open",
         "intrabar_conflict":"stop takes precedence","mode":"historical_simulation_only",
