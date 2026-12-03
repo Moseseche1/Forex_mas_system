@@ -136,4 +136,3 @@ class PortfolioIntelligence:
             "read_only": True, "research_only": True,
             "live_execution_enabled": False, "orders_submitted": 0,
         }
-    }
