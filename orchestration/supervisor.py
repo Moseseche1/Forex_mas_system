@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
 from services.audit_store import append_event, remember
+from core.risk_controls import evaluate_risk_controls
 
 class OlympusSupervisor:
     def __init__(self, *, max_concurrent_cycles: int=1):
@@ -16,6 +17,8 @@ class OlympusSupervisor:
     async def run_cycle(self, snapshot: dict[str,Any], *, closes: list[float],
                         risk_fraction: float=.01, current_drawdown: float=0.0,
                         max_bar_volatility: float=.01,
+                        risk_evidence: dict[str,Any]|None=None,
+                        risk_limits: dict[str,float]|None=None,
                         model_router: Callable[[dict],Awaitable[dict]]=route_analysis) -> dict:
         trace_id=str(uuid.uuid4())
         if self.paused:
@@ -29,12 +32,24 @@ class OlympusSupervisor:
                 append_event("cycle.rejected",{"reason":"market_data_stale_or_unverified"},trace_id)
                 return {"status":"rejected","decision":"no_trade","reason":"market_data_stale_or_unverified",
                     "trace_id":trace_id,"mode":"research_only","live_orders_sent":False}
+            evidence=dict(risk_evidence or {})
+            evidence["risk_fraction"]=risk_fraction
+            evidence["market_feed_fresh"]=snapshot.get("market_data_fresh") is True
+            evidence["kill_switch_active"]=bool(evidence.get("kill_switch_active",True) or self.paused)
+            risk_result=evaluate_risk_controls(evidence,**(risk_limits or {}))
+            append_event("risk.gate_evaluated",{"status":risk_result["status"],
+                "checks":risk_result["checks"],"checks_failed":risk_result["checks_failed"]},trace_id)
+            if risk_result["status"]!="eligible_for_research_review":
+                return {"status":"blocked","decision":"no_trade","reason":"risk_gate_blocked",
+                    "risk_evaluation":risk_result,"trace_id":trace_id,"mode":"research_only",
+                    "live_execution_enabled":False,"live_orders_sent":False}
             started=datetime.now(timezone.utc).isoformat()
             append_event("cycle.started",{"started_at":started,"symbol":snapshot.get("symbol"),
                 "timeframe":snapshot.get("timeframe"),"mode":"research_only"},trace_id)
             try:
                 deterministic=analyze_market(closes,risk_fraction=risk_fraction,
-                    current_drawdown=current_drawdown,max_bar_volatility=max_bar_volatility)
+                    current_drawdown=max(current_drawdown,float(evidence["daily_drawdown"])),
+                    max_bar_volatility=max_bar_volatility)
                 append_event("specialists.completed",{"decision":deterministic["decision"],
                     "confidence":deterministic["confidence"],"agents":deterministic["agents"]},trace_id)
                 bounded={**snapshot,"deterministic_research":deterministic,"trace_id":trace_id}
@@ -48,13 +63,14 @@ class OlympusSupervisor:
                     final=decision
                 result={"status":"completed","trace_id":trace_id,"decision":final,
                     "deterministic_research":deterministic,"model_consensus":models,
+                    "risk_evaluation":risk_result,
                     "mode":"research_only","live_execution_enabled":False,"live_orders_sent":False}
                 append_event("cycle.completed",{"decision":final,"model_status":models.get("status"),
                     "live_orders_sent":False},trace_id)
                 remember("research_cycle",str(snapshot.get("symbol","unknown")),{
                     "decision":final,"deterministic_decision":deterministic["decision"],
                     "model_status":models.get("status"),"risk_fraction":risk_fraction,
-                    "current_drawdown":current_drawdown},trace_id)
+                    "current_drawdown":current_drawdown,"risk_evaluation":risk_result},trace_id)
                 self.cycles_completed+=1
                 return result
             except Exception as exc:
