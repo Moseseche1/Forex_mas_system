@@ -44,6 +44,7 @@ class PortfolioIntelligence:
             equity = None
 
         totals = defaultdict(float)
+        gross_totals = defaultdict(float)
         position_rows = []
         errors = []
         pair_currency_sets = []
@@ -74,6 +75,8 @@ class PortfolioIntelligence:
             signed_quote = -signed_base * entry
             totals[base] += signed_base
             totals[quote] += signed_quote
+            gross_totals[base] += abs(signed_base)
+            gross_totals[quote] += abs(signed_quote)
             pair_currency_sets.append({"position_index": index, "currencies": {base, quote}})
             position_rows.append({
                 "position_index": index, "symbol": symbol, "side": side, "volume_lots": lots,
@@ -84,8 +87,12 @@ class PortfolioIntelligence:
             })
 
         currency_exposure = [
-            {"currency": currency, "net_units": amount, "gross_units": abs(amount)}
+            {"currency": currency, "net_units": amount, "gross_units": gross_totals[currency]}
             for currency, amount in sorted(totals.items())
+        ]
+        gross_currency_exposure = [
+            {"currency": currency, "net_units": amount}
+            for currency, amount in sorted(gross_totals.items())
         ]
         overlap = []
         for left in range(len(pair_currency_sets)):
@@ -123,6 +130,7 @@ class PortfolioIntelligence:
             "position_count": len(snapshot.get("positions") or []),
             "positions": position_rows,
             "currency_exposure": currency_exposure,
+            "gross_currency_exposure": gross_currency_exposure,
             "currency_exposure_units_note": "Native currency units only; values across different currencies are not additive and are not account-currency risk.",
             "shared_currency_pairs": overlap,
             "open_risk_fraction": risk_fraction if risk_complete else None,
@@ -185,6 +193,105 @@ class PortfolioIntelligence:
         result["currency_conversion_note"] = (
             "Converted exposure is a valuation diagnostic, not stop-loss risk, "
             "margin usage, or permission to trade."
+        )
+        result["approval_ready"] = False
+        result["live_execution_enabled"] = False
+        result["orders_submitted"] = 0
+        return result
+
+    @staticmethod
+    def analyze_with_concentration(snapshot: dict, instruments: dict[str, dict],
+                                   quotes: dict[str, dict], *,
+                                   max_open_risk_fraction: float = 0.03) -> dict:
+        """Attach gross currency concentration diagnostics using broker-native quotes.
+
+        Gross legs are summed before netting, so opposing positions cannot hide
+        currency turnover. This is a currency concentration diagnostic, not a
+        return-correlation or portfolio-risk approval model.
+        """
+        result = PortfolioIntelligence.analyze_with_conversion(
+            snapshot, instruments, quotes,
+            max_open_risk_fraction=max_open_risk_fraction,
+        )
+        gross_exposure = result.get("gross_currency_exposure", [])
+        if not result["exposure_complete"]:
+            concentration = {
+                "status": "blocked_incomplete_native_exposure",
+                "concentration_complete": False,
+                "blocking_reasons": ["portfolio_currency_exposure_incomplete"],
+            }
+        elif not _valid_currency(result["account_currency"]):
+            concentration = {
+                "status": "blocked_account_currency_unavailable",
+                "concentration_complete": False,
+                "blocking_reasons": ["account_currency_unavailable"],
+            }
+        elif not gross_exposure:
+            concentration = {
+                "status": "no_open_fx_exposure",
+                "concentration_complete": True,
+                "account_currency": result["account_currency"],
+                "gross_converted_exposure": 0.0,
+                "currency_shares": [],
+                "hhi": None,
+                "effective_currency_count": None,
+                "largest_currency": None,
+                "largest_currency_share": None,
+                "blocking_reasons": [],
+            }
+        else:
+            from services.currency_conversion import CurrencyConversionGraph
+
+            converted = CurrencyConversionGraph().convert(
+                gross_exposure, result["account_currency"], instruments, quotes
+            )
+            rows = converted["conversions"]
+            total = sum(
+                row["converted_account_amount"]
+                for row in rows if row.get("status") == "converted"
+            )
+            if not converted["conversion_complete"] or total <= 0:
+                concentration = {
+                    "status": "blocked_incomplete_gross_conversion",
+                    "concentration_complete": False,
+                    "account_currency": result["account_currency"],
+                    "gross_converted_exposure": None,
+                    "currency_shares": rows,
+                    "hhi": None,
+                    "effective_currency_count": None,
+                    "largest_currency": None,
+                    "largest_currency_share": None,
+                    "blocking_reasons": converted["blocking_reasons"] or ["gross_exposure_total_unavailable"],
+                }
+            else:
+                shares = []
+                for row in rows:
+                    value = row["converted_account_amount"]
+                    shares.append({
+                        "currency": row["currency"],
+                        "gross_native_units": row["native_units"],
+                        "gross_account_currency_amount": value,
+                        "share": value / total,
+                        "conversion_path": row.get("path", []),
+                    })
+                shares.sort(key=lambda row: (-row["share"], row["currency"]))
+                hhi = sum(row["share"] ** 2 for row in shares)
+                concentration = {
+                    "status": "calculated_diagnostic_only",
+                    "concentration_complete": True,
+                    "account_currency": result["account_currency"],
+                    "gross_converted_exposure": total,
+                    "currency_shares": shares,
+                    "hhi": hhi,
+                    "effective_currency_count": 1.0 / hhi if hhi > 0 else None,
+                    "largest_currency": shares[0]["currency"] if shares else None,
+                    "largest_currency_share": shares[0]["share"] if shares else None,
+                    "blocking_reasons": [],
+                }
+        result["currency_concentration"] = concentration
+        result["currency_concentration_note"] = (
+            "Gross currency concentration is calculated before netting offsetting positions. "
+            "It is not statistical correlation, stop-loss risk, margin usage, or trade permission."
         )
         result["approval_ready"] = False
         result["live_execution_enabled"] = False
