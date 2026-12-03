@@ -16,6 +16,7 @@ def evaluate_risk_controls(evidence: dict[str, Any], *, max_daily_drawdown: floa
     checks["open_portfolio_risk"] = finite_number("open_risk_fraction") and 0 <= evidence["open_risk_fraction"] <= max_open_risk
     checks["spread_limit"] = finite_number("spread_pips") and 0 <= evidence["spread_pips"] <= max_spread_pips
     checks["market_feed_fresh"] = evidence.get("market_feed_fresh") is True
+    checks["portfolio_evidence_verified"] = evidence.get("portfolio_evidence_verified") is True
     checks["kill_switch_clear"] = evidence.get("kill_switch_active") is False
     failed=[name for name,passed in checks.items() if not passed]
     return {"status":"eligible_for_research_review" if not failed else "blocked",
