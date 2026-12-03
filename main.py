@@ -218,7 +218,7 @@ async def jarvis_command(request:dict[str,str]):
     if normalized in {"status","system status","olympus status"}:
         return {"intent":"status","system":await status(),"execution_authority":False}
     import re
-    match=re.fullmatch(r"(?:analyze|analyse)\\s+([a-zA-Z]{6})(?:\\s+(?:on\\s+)?(M1|M5|M15|M30|H1|H4|D))?",command,re.I)
+    match=re.fullmatch(r"(?:analyze|analyse)\s+([a-zA-Z]{6})(?:\s+(?:on\s+)?(M1|M5|M15|M30|H1|H4|D))?",command,re.I)
     if match:
         result=await operator_analyze(OperatorAnalysisRequest(symbol=match.group(1).upper(),granularity=(match.group(2) or "M5").upper()))
         return {"intent":"market_analysis","result":result,"execution_authority":False}
