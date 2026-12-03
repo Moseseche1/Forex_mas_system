@@ -22,6 +22,9 @@ class OlympusSupervisor:
             append_event("cycle.rejected",{"reason":"supervisor_paused"},trace_id)
             return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
         async with self._semaphore:
+            if self.paused:
+                append_event("cycle.rejected",{"reason":"supervisor_paused_before_cycle"},trace_id)
+                return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
             started=datetime.now(timezone.utc).isoformat()
             append_event("cycle.started",{"started_at":started,"symbol":snapshot.get("symbol"),
                 "timeframe":snapshot.get("timeframe"),"mode":"research_only"},trace_id)
