@@ -1,0 +1,141 @@
+"""Read-only FX currency exposure and portfolio risk diagnostics.
+
+Currency legs are reported in native currency units. They are deliberately not
+summed across currencies or converted to account currency without a separately
+verified FX conversion graph. This module never approves broker execution.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from math import isfinite
+from typing import Any
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if isfinite(result) else None
+
+
+def _valid_currency(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 3 and value.isalpha() and value.isupper()
+
+
+class PortfolioIntelligence:
+    """Pure calculator over a read-only MT5 snapshot and broker symbol metadata."""
+
+    @staticmethod
+    def analyze(snapshot: dict, instruments: dict[str, dict], *,
+                max_open_risk_fraction: float = 0.03) -> dict:
+        if not isinstance(snapshot, dict) or not isinstance(instruments, dict):
+            raise ValueError("snapshot and instruments must be dictionaries")
+        cap = _number(max_open_risk_fraction)
+        if cap is None or not 0 < cap <= 0.03:
+            raise ValueError("max_open_risk_fraction must be in (0, 3%]")
+
+        account = snapshot.get("account") or {}
+        equity = _number(account.get("equity"))
+        account_currency = account.get("currency")
+        if equity is None or equity <= 0:
+            equity = None
+
+        totals = defaultdict(float)
+        position_rows = []
+        errors = []
+        pair_currency_sets = []
+        for index, position in enumerate(snapshot.get("positions") or []):
+            symbol = position.get("symbol") if isinstance(position, dict) else None
+            spec = instruments.get(symbol) if isinstance(symbol, str) else None
+            if not isinstance(spec, dict):
+                errors.append(f"position_{index}_instrument_metadata_missing")
+                position_rows.append({"symbol": symbol or "unknown", "exposure_status": "unverifiable"})
+                continue
+
+            base = spec.get("currency_base")
+            quote = spec.get("currency_profit")
+            contract = _number(spec.get("trade_contract_size"))
+            lots = _number(position.get("volume"))
+            entry = _number(position.get("entry_price"))
+            side = position.get("side")
+            if not _valid_currency(base) or not _valid_currency(quote) or base == quote:
+                errors.append(f"position_{index}_invalid_currency_metadata")
+                position_rows.append({"symbol": symbol, "exposure_status": "unverifiable"})
+                continue
+            if contract is None or contract <= 0 or lots is None or lots <= 0 or entry is None or entry <= 0 or side not in {"buy", "sell"}:
+                errors.append(f"position_{index}_invalid_size_or_price")
+                position_rows.append({"symbol": symbol, "exposure_status": "unverifiable"})
+                continue
+
+            signed_base = lots * contract * (1.0 if side == "buy" else -1.0)
+            signed_quote = -signed_base * entry
+            totals[base] += signed_base
+            totals[quote] += signed_quote
+            pair_currency_sets.append({base, quote})
+            position_rows.append({
+                "symbol": symbol, "side": side, "volume_lots": lots,
+                "contract_size": contract, "entry_price": entry,
+                "base_currency": base, "base_exposure_units": signed_base,
+                "quote_currency": quote, "quote_exposure_units": signed_quote,
+                "exposure_status": "calculated_native_units",
+            })
+
+        currency_exposure = [
+            {"currency": currency, "net_units": amount,
+             "gross_units": abs(amount)}
+            for currency, amount in sorted(totals.items())
+        ]
+        overlap = []
+        for left in range(len(pair_currency_sets)):
+            for right in range(left + 1, len(pair_currency_sets)):
+                shared = sorted(pair_currency_sets[left] & pair_currency_sets[right])
+                if shared:
+                    overlap.append({"position_indices": [left, right], "shared_currencies": shared})
+
+        risk_complete = snapshot.get("position_risk_complete") is True
+        risk_fraction = _number(snapshot.get("open_risk_fraction"))
+        risk_amount = _number(snapshot.get("open_risk_amount"))
+        if not risk_complete or risk_fraction is None or risk_fraction < 0 or risk_amount is None or risk_amount < 0:
+            errors.append("account_currency_open_risk_unverifiable")
+            risk_status = "blocked_incomplete_position_risk"
+        elif risk_fraction > cap:
+            risk_status = "blocked_aggregate_risk_cap_exceeded"
+        else:
+            risk_status = "within_configured_aggregate_risk_cap"
+
+        # Existing MT5 portfolio provenance is intentionally unverified until
+        # continuous broker-period accounting and reconciliation are proven.
+        provenance_verified = snapshot.get("portfolio_evidence_verified") is True
+        if not provenance_verified:
+            errors.append("portfolio_provenance_not_verified")
+        if equity is None or not _valid_currency(account_currency):
+            errors.append("account_equity_or_currency_unavailable")
+
+        approval_ready = (
+            not errors and provenance_verified and risk_status == "within_configured_aggregate_risk_cap"
+        )
+        return {
+            "provider": "olympus_portfolio_intelligence",
+            "account_currency": account_currency if _valid_currency(account_currency) else None,
+            "equity": equity,
+            "position_count": len(snapshot.get("positions") or []),
+            "positions": position_rows,
+            "currency_exposure": currency_exposure,
+            "currency_exposure_units_note": "Native currency units only; values across different currencies are not additive and are not account-currency risk.",
+            "shared_currency_pairs": overlap,
+            "open_risk_fraction": risk_fraction if risk_complete else None,
+            "open_risk_amount_account_currency": risk_amount if risk_complete else None,
+            "max_open_risk_fraction": cap,
+            "risk_status": risk_status,
+            "exposure_complete": not any("position_" in error for error in errors),
+            "portfolio_evidence_verified": provenance_verified,
+            "approval_ready": approval_ready,
+            "blocking_reasons": sorted(set(errors)),
+            "read_only": True,
+            "research_only": True,
+            "live_execution_enabled": False,
+            "orders_submitted": 0,
+        }
