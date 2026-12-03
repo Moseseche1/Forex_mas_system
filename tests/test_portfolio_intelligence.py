@@ -96,3 +96,12 @@ def test_missing_conversion_quote_blocks_account_currency_total():
 def test_conversion_api_rejects_non_dictionary_quotes():
     with pytest.raises(ValueError):
         PortfolioIntelligence.analyze_with_conversion(snap([]), specs(), [])
+
+
+def test_missing_account_currency_blocks_conversion_without_exception():
+    data = snap([{"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1}])
+    data["account"]["currency"] = None
+    result = PortfolioIntelligence.analyze_with_conversion(data, specs(), market_quotes())
+    assert result["currency_conversion"]["status"] == "blocked_account_currency_unavailable"
+    assert result["currency_conversion"]["conversion_complete"] is False
+    assert result["approval_ready"] is False
