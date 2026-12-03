@@ -74,9 +74,9 @@ class PortfolioIntelligence:
             signed_quote = -signed_base * entry
             totals[base] += signed_base
             totals[quote] += signed_quote
-            pair_currency_sets.append({base, quote})
+            pair_currency_sets.append({"position_index": index, "currencies": {base, quote}})
             position_rows.append({
-                "symbol": symbol, "side": side, "volume_lots": lots,
+                "position_index": index, "symbol": symbol, "side": side, "volume_lots": lots,
                 "contract_size": contract, "entry_price": entry,
                 "base_currency": base, "base_exposure_units": signed_base,
                 "quote_currency": quote, "quote_exposure_units": signed_quote,
@@ -84,16 +84,19 @@ class PortfolioIntelligence:
             })
 
         currency_exposure = [
-            {"currency": currency, "net_units": amount,
-             "gross_units": abs(amount)}
+            {"currency": currency, "net_units": amount, "gross_units": abs(amount)}
             for currency, amount in sorted(totals.items())
         ]
         overlap = []
         for left in range(len(pair_currency_sets)):
             for right in range(left + 1, len(pair_currency_sets)):
-                shared = sorted(pair_currency_sets[left] & pair_currency_sets[right])
+                left_row, right_row = pair_currency_sets[left], pair_currency_sets[right]
+                shared = sorted(left_row["currencies"] & right_row["currencies"])
                 if shared:
-                    overlap.append({"position_indices": [left, right], "shared_currencies": shared})
+                    overlap.append({
+                        "position_indices": [left_row["position_index"], right_row["position_index"]],
+                        "shared_currencies": shared,
+                    })
 
         risk_complete = snapshot.get("position_risk_complete") is True
         risk_fraction = _number(snapshot.get("open_risk_fraction"))
@@ -106,17 +109,13 @@ class PortfolioIntelligence:
         else:
             risk_status = "within_configured_aggregate_risk_cap"
 
-        # Existing MT5 portfolio provenance is intentionally unverified until
-        # continuous broker-period accounting and reconciliation are proven.
         provenance_verified = snapshot.get("portfolio_evidence_verified") is True
         if not provenance_verified:
             errors.append("portfolio_provenance_not_verified")
         if equity is None or not _valid_currency(account_currency):
             errors.append("account_equity_or_currency_unavailable")
 
-        approval_ready = (
-            not errors and provenance_verified and risk_status == "within_configured_aggregate_risk_cap"
-        )
+        approval_ready = not errors and provenance_verified and risk_status == "within_configured_aggregate_risk_cap"
         return {
             "provider": "olympus_portfolio_intelligence",
             "account_currency": account_currency if _valid_currency(account_currency) else None,
@@ -134,8 +133,6 @@ class PortfolioIntelligence:
             "portfolio_evidence_verified": provenance_verified,
             "approval_ready": approval_ready,
             "blocking_reasons": sorted(set(errors)),
-            "read_only": True,
-            "research_only": True,
-            "live_execution_enabled": False,
-            "orders_submitted": 0,
+            "read_only": True, "research_only": True,
+            "live_execution_enabled": False, "orders_submitted": 0,
         }
