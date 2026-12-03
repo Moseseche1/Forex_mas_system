@@ -1,0 +1,24 @@
+# Portfolio Intelligence — Phase 4
+
+## Purpose
+Aggregate currency legs and existing stop-based portfolio risk from a read-only MT5 snapshot. This layer is diagnostic and fail-closed; it does not submit, modify or close trades.
+
+## Currency exposure
+For a broker symbol with base currency B, quote currency Q, contract size C, lot volume V, entry price P and signed direction D (+1 buy, -1 sell):
+- Base exposure = D × V × C units of B
+- Quote exposure = -D × V × C × P units of Q
+
+These are native currency units. They cannot be added across currencies or interpreted as account-currency risk. A later conversion layer must use fresh, broker-native conversion quotes and explicit path/side rules before presenting account-currency notionals.
+
+## Correlation and concentration
+The first diagnostic flags positions sharing currencies. This is a structural overlap warning, not a statistical correlation estimate. It does not claim that shared currency exposure guarantees correlated returns.
+
+## Risk gate
+The calculator consumes stop-based open risk already calculated by the MT5 portfolio reader. Missing/invalid stops, incomplete risk calculation, risk above the configured 3% aggregate cap, missing account data, or unverified portfolio provenance blocks approval. The current portfolio provider deliberately marks provenance unverified until continuous period accounting and broker reconciliation are validated, so this diagnostic cannot authorize trades.
+
+## Safety boundary
+- Pure calculation over supplied snapshots and instrument metadata
+- No MT5 calls and no broker execution methods
+- No conversion across currencies without verified quotes
+- No martingale, recovery sizing or risk escalation
+- `live_execution_enabled=false`; `orders_submitted=0`
