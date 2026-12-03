@@ -41,6 +41,12 @@ pytest -q
 - `POST /backtest` — deterministic OHLC simulation, no broker interaction
 - `POST /signals/ema-crossover` — deterministic research signals
 - `POST /agents/analyze` — explainable specialist-agent consensus and risk veto
+- `POST /paper/orders` — create a risk-sized simulated position in the durable SQLite ledger (never contacts a broker)
+- `GET /paper/positions` — list simulated positions; filter with `status=open|closed`
+- `POST /paper/positions/{id}/close` — close a simulated position at a supplied paper fill price
+- `POST /paper/marks` — record explicitly supplied mark prices for open paper positions (no market-data fetch)
+- `GET /paper/risk?day_start_equity=1000` — realized + mark-to-market P&L, open risk, and daily loss-halt status
+- `GET /paper/events` — append-only-style audit event history (paper actions and mark updates)
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
 
 ## Multi-agent research
@@ -49,11 +55,14 @@ The initial ensemble is deterministic and explainable: market-intelligence (EMA 
 ## Backtesting caveats
 The backtester is a research baseline, not evidence of a profitable strategy. Supply broker-correct tick size/value, lot constraints, account-currency conversion, spread, commission and slippage. It does not yet model swaps, financing, partial fills, variable spreads, latency, margin liquidation, multi-currency conversion or portfolio-level correlated exposure. Results must be independently reconciled with broker data before use.
 
+## Paper ledger access and risk boundaries
+Paper ledger routes require the configured KILL_SWITCH_TOKEN in the X-Admin-Token header. The first operator-declared day-start equity supplied for each UTC date is persisted and cannot be increased by later requests; it is not broker-verified. Open positions require marks no older than 60 seconds for risk checks; missing or stale marks block new paper positions. Daily loss checks include realized plus mark-to-market P&L. Aggregate open stop-risk plus the proposed position is capped at 2% of current equity. The per-trade risk ceiling remains 1%, and the daily loss halt is hard-capped at 3%. Mark prices are supplied explicitly; this endpoint does not fetch or verify market prices.
+
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
 2. Add robust account-currency conversion and broker contract metadata for each symbol.
-3. Add a true paper execution ledger and event/audit store.
-4. Add portfolio exposure/correlation and daily loss circuit breakers.
+3. Add broker-verified account-equity baselines, broker-specific fill modelling, and mark-price provenance checks.
+4. Add currency-level exposure/correlation controls; the current 2% gross open-risk cap is not a correlation model.
 5. Expand the on-demand specialist analysis into a supervised orchestration service with durable state, scheduling, audit events and failure recovery.
 6. Run out-of-sample and walk-forward research with multiple market regimes.
 7. Only after independent review, consider a separately isolated MT5 Windows worker. It must have its own hard risk gate, idempotency, reconciliation, kill switch and explicit operator enablement.
