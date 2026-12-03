@@ -62,7 +62,7 @@ def test_exact_timestamp_alignment_rejects_non_overlapping_series():
     left = prices_from_returns([0.001 * sin(i) for i in range(130)])
     right = prices_from_returns([0.001 * cos(i) for i in range(130)])
     result = StatisticalCorrelation.analyze(
-        {"EURUSDm": payload(left), "GBPUSDm": payload(right, offset=INTERVAL)},
+        {"EURUSDm": payload(left), "GBPUSDm": payload(right, offset=1)},
         timeframe="M5", min_samples=100, window=120, now=NOW,
     )
     assert result["pairs"][0]["correlation"] is None
@@ -157,3 +157,33 @@ def test_result_never_approves_or_executes():
     assert result["approval_ready"] is False
     assert result["live_execution_enabled"] is False
     assert result["orders_submitted"] == 0
+
+
+def test_distinct_out_of_order_bars_are_blocked():
+    left = payload([1 + i * .001 for i in range(130)])
+    left["bars"][50], left["bars"][51] = left["bars"][51], left["bars"][50]
+    right = payload([1 + i * .002 for i in range(130)])
+    result = StatisticalCorrelation.analyze(
+        {"EURUSDm": left, "GBPUSDm": right}, timeframe="M5", now=NOW,
+    )
+    assert result["blocked_symbols"]["EURUSDm"] == "out_of_order_candles"
+
+
+def test_timeframe_mismatch_is_blocked():
+    left = payload([1 + i * .001 for i in range(130)], timeframe="M15")
+    right = payload([1 + i * .002 for i in range(130)])
+    result = StatisticalCorrelation.analyze(
+        {"EURUSDm": left, "GBPUSDm": right}, timeframe="M5", now=NOW,
+    )
+    assert result["blocked_symbols"]["EURUSDm"] == "timeframe_mismatch"
+
+
+def test_future_capture_timestamp_is_blocked():
+    from datetime import timedelta
+    future = NOW + timedelta(minutes=1)
+    result = StatisticalCorrelation.analyze(
+        {"EURUSDm": payload([1 + i * .001 for i in range(130)], captured=future),
+         "GBPUSDm": payload([1 + i * .002 for i in range(130)])},
+        timeframe="M5", now=NOW,
+    )
+    assert result["blocked_symbols"]["EURUSDm"] == "stale_or_future_candle_capture"
