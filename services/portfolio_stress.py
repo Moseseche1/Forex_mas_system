@@ -183,6 +183,9 @@ class PortfolioHistoricalStress:
             if len(stamps) != len(set(stamps)):
                 errors.append(f"{symbol}:duplicate_candle_timestamps")
                 continue
+            if stamps[-1] > int(captured.timestamp()):
+                errors.append(f"{symbol}:future_candle_timestamp")
+                continue
             returns = {}
             for (previous_time, previous_close), (current_time, current_close) in zip(closes, closes[1:]):
                 if current_time - previous_time == interval:
