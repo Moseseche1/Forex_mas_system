@@ -2,7 +2,7 @@ from core.risk_controls import evaluate_risk_controls
 
 def evidence():
     return {"risk_fraction":.01,"daily_drawdown":.01,"weekly_drawdown":.02,
-        "open_risk_fraction":.02,"spread_pips":1.2,"market_feed_fresh":True,"kill_switch_active":False}
+        "open_risk_fraction":.02,"spread_pips":1.2,"market_feed_fresh":True,"kill_switch_active":False,"portfolio_evidence_verified":True}
 
 def test_risk_controls_pass_only_research_review():
     result=evaluate_risk_controls(evidence())
