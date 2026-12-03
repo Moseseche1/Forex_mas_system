@@ -35,6 +35,7 @@ class OlympusSupervisor:
             evidence=dict(risk_evidence or {})
             evidence["risk_fraction"]=risk_fraction
             evidence["market_feed_fresh"]=snapshot.get("market_data_fresh") is True
+            evidence["portfolio_evidence_verified"]=evidence.get("portfolio_evidence_verified") is True
             evidence["kill_switch_active"]=bool(evidence.get("kill_switch_active",True) or self.paused)
             risk_result=evaluate_risk_controls(evidence,**(risk_limits or {}))
             append_event("risk.gate_evaluated",{"status":risk_result["status"],
