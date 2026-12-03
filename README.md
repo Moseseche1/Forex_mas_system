@@ -4,9 +4,12 @@
 This release is **research/paper-only**. It does not submit broker orders. Legacy MT5 execution modules are disabled compatibility shims. Do not add broker credentials to GitHub or the API container.
 
 ## Capabilities
-- FastAPI health, status, dashboard and Jarvis-style voice/text operator console endpoints.
+- FastAPI health, status, Command Centre and Jarvis-style voice/text operator console endpoints.
 - Seven role-labelled, deterministic research roles exposed on demand; there is no continuous agent worker or autonomous LLM loop.
 - Deterministic EMA crossover and RSI calculations.
+- Timestamp-ordered historical replay with dataset fingerprinting and explicit next-bar simulation assumptions.
+- Independent fail-closed risk checks for trade risk, daily/weekly drawdown, open portfolio risk, spread and feed freshness.
+- Agent capability registry that separates active evidence-backed specialists from future evidence-dependent roles.
 - Position sizing from broker tick economics, rounding volume down and rejecting a minimum lot that breaches the risk budget.
 - OHLC backtesting with next-bar entries, spread, slippage, commission included in position sizing and conservative stop-first handling when both stop and target are touched.
 - CSV historical-price ingestion with OHLC and strictly increasing ISO timestamp validation.
@@ -39,9 +42,11 @@ pytest -q
 ```
 
 ## API
-- `GET /health`, `GET /status`, `GET /agent/{id}`, `GET /operator`
+- `GET /health`, `GET /status`, `GET /agent/{id}`, `GET /operator`, `GET /command-center`, `GET /agents/registry`
 - `POST /start`, `POST /stop`, `POST /kill` (kill requires `X-Admin-Token`)
 - `POST /risk/position-size` — risk-limited lot sizing
+- `POST /risk/evaluate` — independent fail-closed research risk gate
+- `POST /replay` — timestamp-ordered EMA research replay with dataset fingerprint
 - `POST /backtest` — deterministic OHLC simulation, no broker interaction
 - `POST /signals/ema-crossover` — deterministic research signals
 - `POST /agents/analyze` — explainable specialist-agent consensus and risk veto
@@ -51,7 +56,7 @@ pytest -q
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
 - `POST /orchestration/cycle` — one supervised, read-only research cycle; no order execution
 - `POST /orchestration/pause`, `/orchestration/resume` — authenticated supervisor controls (`X-Admin-Token`)
-- `GET /audit/events`, `/audit/memory`, `/audit/verify` — durable audit and research memory
+- `GET /audit/events`, `/audit/memory`, `/audit/verify` — durable audit and research memory; all require `X-Admin-Token`
 
 ## Optional AI providers
 
@@ -74,6 +79,10 @@ The backtester is a research baseline, not evidence of a profitable strategy. Su
 The SQLite store records timestamped research-cycle events and research memory. Audit events are hash-chained and /audit/verify checks the chain for accidental or unauthorized modification; this is tamper-evident, not cryptographic proof against a privileged host administrator. Back up the database and restrict filesystem permissions. Do not store API keys, passwords, account numbers or other secrets in memory payloads. The MCP server is started separately with python mcp_server.py and communicates over stdio. Its tools are read-only: quotes, candles, recent events, stored research memory, audit integrity and supervisor status. It has no broker order tool.
 
 The supervisor runs a cycle only when requested. It records specialist outputs, calls the configured multi-model router, and returns no_trade if deterministic research and model consensus disagree or if either side vetoes. Pause/resume require the API admin token. This is supervised orchestration, not unattended 24/7 operation; there is no scheduler or live execution worker.
+
+## Security hardening
+
+The API validates safety-critical configuration at startup and refuses to start if live mode is enabled, the per-trade risk cap exceeds 1%, the drawdown cap exceeds 3%, or production admin authentication is weak. Audit and memory endpoints require the admin token. Docker publishes the API on localhost only by default; do not expose it publicly without TLS, an authenticated reverse proxy, rate limits and network controls. The MCP server is a separate stdio process and should only be connected to trusted local clients.
 
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
