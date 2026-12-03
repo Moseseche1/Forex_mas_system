@@ -9,7 +9,7 @@ def snap(positions,**kw):
 
 def specs():
     return {"EURUSDm":{"currency_base":"EUR","currency_profit":"USD","trade_contract_size":100000,"research_eligible":True},
-            "GBPUSDm":{"currency_base":"GBP","currency_profit":"USD","trade_contract_size":100000}}
+            "GBPUSDm":{"currency_base":"GBP","currency_profit":"USD","trade_contract_size":100000,"research_eligible":True}}
 
 
 def test_native_long_legs():
@@ -105,3 +105,55 @@ def test_missing_account_currency_blocks_conversion_without_exception():
     assert result["currency_conversion"]["status"] == "blocked_account_currency_unavailable"
     assert result["currency_conversion"]["conversion_complete"] is False
     assert result["approval_ready"] is False
+
+
+def test_gross_exposure_preserves_offsetting_positions_before_netting():
+    positions = [
+        {"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1},
+        {"symbol": "EURUSDm", "side": "sell", "volume": 0.1, "entry_price": 1.1},
+    ]
+    result = PortfolioIntelligence.analyze(snap(positions), specs())
+    net = {row["currency"]: row["net_units"] for row in result["currency_exposure"]}
+    gross = {row["currency"]: row["gross_units"] for row in result["currency_exposure"]}
+    assert net == {"EUR": 0.0, "USD": 0.0}
+    assert gross == {"EUR": 20000.0, "USD": 22000.0}
+
+
+def test_currency_concentration_uses_gross_exposure_not_netted_exposure():
+    positions = [
+        {"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1},
+        {"symbol": "EURUSDm", "side": "sell", "volume": 0.1, "entry_price": 1.1},
+    ]
+    result = PortfolioIntelligence.analyze_with_concentration(snap(positions), specs(), market_quotes())
+    concentration = result["currency_concentration"]
+    assert concentration["concentration_complete"] is True
+    assert concentration["status"] == "calculated_diagnostic_only"
+    assert concentration["gross_converted_exposure"] == pytest.approx(44000.0)
+    assert concentration["hhi"] == pytest.approx(0.5)
+    assert concentration["effective_currency_count"] == pytest.approx(2.0)
+    assert result["approval_ready"] is False
+    assert result["live_execution_enabled"] is False
+
+
+def test_missing_quote_blocks_gross_currency_concentration():
+    positions = [{"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1}]
+    quotes = market_quotes()
+    quotes["EURUSDm"]["is_fresh"] = False
+    result = PortfolioIntelligence.analyze_with_concentration(snap(positions), specs(), quotes)
+    assert result["currency_concentration"]["concentration_complete"] is False
+    assert result["currency_concentration"]["status"] == "blocked_incomplete_gross_conversion"
+    assert result["currency_concentration"]["hhi"] is None
+
+
+def test_empty_portfolio_reports_no_open_fx_exposure():
+    result = PortfolioIntelligence.analyze_with_concentration(snap([]), specs(), market_quotes())
+    assert result["currency_concentration"]["status"] == "no_open_fx_exposure"
+    assert result["currency_concentration"]["concentration_complete"] is True
+    assert result["currency_concentration"]["hhi"] is None
+
+
+def test_incomplete_native_positions_block_concentration():
+    result = PortfolioIntelligence.analyze_with_concentration(
+        snap([{"symbol": "MISSING"}]), specs(), market_quotes())
+    assert result["currency_concentration"]["status"] == "blocked_incomplete_native_exposure"
+    assert result["currency_concentration"]["concentration_complete"] is False
