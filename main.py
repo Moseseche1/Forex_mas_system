@@ -19,6 +19,7 @@ from core.safety_gates import evaluate_safety_gates
 from core.risk_controls import evaluate_risk_controls
 from core.replay import run_historical_replay
 from agents.registry import get_agent_registry
+from core.market_quality import assess_candle_freshness
 from services.audit_store import append_event, recent_events, recall, verify_chain
 from orchestration.supervisor import supervisor
 
@@ -285,6 +286,11 @@ async def operator_analyze(request:OperatorAnalysisRequest):
         candles=await market_data_service.get_historical_data(
             request.symbol,request.granularity,request.count
         )
+        quality=assess_candle_freshness(candles,request.granularity)
+        if not quality["fresh"]:
+            return {"symbol":request.symbol.upper(),"timeframe":request.granularity,
+                "decision":"no_trade","reason":"stale_or_unverified_market_data",
+                "market_data_quality":quality,"mode":"research_only","live_orders_sent":False}
         closes=[bar["close"] for bar in candles]
         deterministic=analyze_market(closes,risk_fraction=.01)
         snapshot={
@@ -293,6 +299,7 @@ async def operator_analyze(request:OperatorAnalysisRequest):
             "candles":candles[-60:],
             "deterministic_research":deterministic,
             "data_source":"OANDA",
+            "market_data_fresh":quality["fresh"],"market_data_quality":quality,
             "read_only":True
         }
         models=await route_analysis(snapshot)
@@ -381,7 +388,8 @@ class OrchestrationRequest(BaseModel):
 async def orchestration_cycle(request:OrchestrationRequest):
     try:
         candles=await market_data_service.get_historical_data(request.symbol,request.granularity,request.count)
-        return await supervisor.run_cycle({"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],"source":"OANDA","read_only":True},closes=[bar["close"] for bar in candles],risk_fraction=request.risk_fraction,current_drawdown=request.current_drawdown)
+        quality=assess_candle_freshness(candles,request.granularity)
+        return await supervisor.run_cycle({"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],"source":"OANDA","market_data_fresh":quality["fresh"],"market_data_quality":quality,"read_only":True},closes=[bar["close"] for bar in candles],risk_fraction=request.risk_fraction,current_drawdown=request.current_drawdown)
     except MarketDataUnavailable as exc: raise HTTPException(status_code=503,detail=str(exc))
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
     except Exception:
