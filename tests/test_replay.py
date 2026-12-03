@@ -13,6 +13,10 @@ def bars():
 def test_replay_is_deterministic_and_simulation_only():
     first=run_historical_replay(bars()); second=run_historical_replay(bars())
     assert first["dataset_sha256"]==second["dataset_sha256"]
+    assert first["simulation_sha256"]==second["simulation_sha256"]
+    changed=run_historical_replay(bars(),slippage=.00005)
+    assert changed["dataset_sha256"]==first["dataset_sha256"]
+    assert changed["simulation_sha256"]!=first["simulation_sha256"]
     assert first["bar_count"]==40
     assert first["signal_timing"]=="signal at bar close; entry at next bar open"
     assert first["live_execution_enabled"] is False and first["orders_submitted"]==0
