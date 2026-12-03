@@ -33,7 +33,7 @@ def complete_market_risk():
         },
         "historical_stress": {
             "worst_historical_scenario": {"pnl_account_currency": -125.0},
-            "worst_loss_fraction_of_equity": 0.0125,
+            "worst_historical_loss_fraction_of_equity": 0.0125,
         },
         "approval_ready": False,
         "live_execution_enabled": False,
