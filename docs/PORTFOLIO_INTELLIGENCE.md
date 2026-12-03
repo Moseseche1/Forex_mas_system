@@ -28,3 +28,11 @@ The calculator consumes stop-based open risk already calculated by the MT5 portf
 Call PortfolioIntelligence.analyze_with_conversion(snapshot, instruments, quotes) to attach a conversion result to the native portfolio diagnostic. Quotes must be keyed by exact broker symbol and originate from MT5MarketDataProvider.quote. The integration refuses conversion when any native position exposure is incomplete. Stale, missing, ineligible or non-MT5 conversion quotes block converted totals.
 
 A complete conversion is labelled complete_diagnostic_only. It does not change approval_ready, portfolio provenance, or risk status. The conversion is a valuation of signed currency exposure, not stop-loss risk or margin.
+
+
+## Gross currency concentration — Phase 7
+The portfolio analyzer now tracks gross currency units by summing the absolute currency legs of every valid open position before netting. This preserves gross exposure when long and short positions offset in the net view.
+
+Call PortfolioIntelligence.analyze_with_concentration(snapshot, instruments, quotes) for an account-currency concentration diagnostic. It converts each currency's gross native units using fresh, exact-symbol MT5 quotes, then reports currency shares, the Herfindahl-Hirschman Index (HHI), effective currency count, and largest currency share. Any incomplete native exposure or missing/stale conversion path blocks the concentration result.
+
+HHI is descriptive only. No universal risk threshold is imposed here. The diagnostic does not estimate statistical correlation, covariance, VaR, expected shortfall, stop-loss risk, or margin. It never changes approval_ready and never authorizes trading.
