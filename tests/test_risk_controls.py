@@ -21,3 +21,9 @@ def test_risk_controls_fail_closed_on_missing_or_breached_evidence():
 def test_risk_controls_rejects_bool_as_numeric():
     data=evidence(); data["risk_fraction"]=True
     assert "risk_per_trade" in evaluate_risk_controls(data)["checks_failed"]
+
+def test_risk_controls_block_unverified_portfolio_even_when_numbers_look_safe():
+    data=evidence(); data["portfolio_evidence_verified"]=False
+    result=evaluate_risk_controls(data)
+    assert result["status"]=="blocked"
+    assert result["checks_failed"]==["portfolio_evidence_verified"]
