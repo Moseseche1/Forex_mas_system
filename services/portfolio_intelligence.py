@@ -136,3 +136,58 @@ class PortfolioIntelligence:
             "read_only": True, "research_only": True,
             "live_execution_enabled": False, "orders_submitted": 0,
         }
+
+    @staticmethod
+    def analyze_with_conversion(snapshot: dict, instruments: dict[str, dict],
+                                quotes: dict[str, dict], *,
+                                max_open_risk_fraction: float = 0.03) -> dict:
+        """Run portfolio diagnostics and attach broker-native account-currency conversion.
+
+        Quotes must be keyed by exact broker symbol and come from the local
+        MT5MarketDataProvider. This remains a diagnostic; it never approves orders.
+        """
+        if not isinstance(quotes, dict):
+            raise ValueError("quotes must be a dictionary keyed by exact broker symbol")
+        result = PortfolioIntelligence.analyze(
+            snapshot, instruments, max_open_risk_fraction=max_open_risk_fraction
+        )
+        if not result["exposure_complete"]:
+            result["currency_conversion"] = {
+                "conversion_complete": False,
+                "status": "blocked_incomplete_native_exposure",
+                "blocking_reasons": ["portfolio_currency_exposure_incomplete"],
+                "live_execution_enabled": False,
+                "orders_submitted": 0,
+            }
+        elif not _valid_currency(result["account_currency"]):
+            result["currency_conversion"] = {
+                "conversion_complete": False,
+                "status": "blocked_account_currency_unavailable",
+                "blocking_reasons": ["account_currency_unavailable"],
+                "live_execution_enabled": False,
+                "orders_submitted": 0,
+            }
+        else:
+            from services.currency_conversion import CurrencyConversionGraph
+
+            conversion = CurrencyConversionGraph().convert(
+                result["currency_exposure"],
+                result["account_currency"],
+                instruments,
+                quotes,
+            )
+            conversion["status"] = (
+                "complete_diagnostic_only"
+                if conversion["conversion_complete"]
+                else "blocked_incomplete_conversion"
+            )
+            result["currency_conversion"] = conversion
+        result["currency_conversion_note"] = (
+            "Converted exposure is a valuation diagnostic, not stop-loss risk, "
+            "margin usage, or permission to trade."
+        )
+        result["approval_ready"] = False
+        result["live_execution_enabled"] = False
+        result["orders_submitted"] = 0
+        return result
+

@@ -22,3 +22,9 @@ The calculator consumes stop-based open risk already calculated by the MT5 portf
 - No conversion across currencies without verified quotes
 - No martingale, recovery sizing or risk escalation
 - `live_execution_enabled=false`; `orders_submitted=0`
+
+
+## Integrated account-currency diagnostic — Phase 6
+Call PortfolioIntelligence.analyze_with_conversion(snapshot, instruments, quotes) to attach a conversion result to the native portfolio diagnostic. Quotes must be keyed by exact broker symbol and originate from MT5MarketDataProvider.quote. The integration refuses conversion when any native position exposure is incomplete. Stale, missing, ineligible or non-MT5 conversion quotes block converted totals.
+
+A complete conversion is labelled complete_diagnostic_only. It does not change approval_ready, portfolio provenance, or risk status. The conversion is a valuation of signed currency exposure, not stop-loss risk or margin.
