@@ -28,7 +28,8 @@ threshold, a future timestamp, missing quote, disabled symbol, or malformed
 contract field blocks the instrument.
 
 The catalogue filter uses MT5's base and profit currency metadata rather than
-assuming a six-character symbol name, so broker suffixes remain intact.
+assuming a six-character symbol name, so broker suffixes remain intact. Known
+metal and crypto asset codes are excluded from the FX universe.
 
 ## Safety boundaries
 
@@ -40,9 +41,9 @@ assuming a six-character symbol name, so broker suffixes remain intact.
   `orders_submitted=0`.
 - Research eligibility is not trade approval and does not imply portfolio
   evidence verification.
-- The generic tick value fallback is visibly labelled; production sizing
-  policy should require the loss-side tick value or separately validate the
-  fallback for the broker and account currency.
+- The generic tick value fallback is visibly labelled but blocks research
+  eligibility. A valid loss-side tick value is required before a symbol can
+  enter the research universe.
 - Instrument metadata must be refreshed at decision time; cached values must
   not be treated as permanent broker truth.
 
