@@ -105,7 +105,7 @@ async def root()->dict[str,Any]:
 async def health(): return {"status":"ok","api":"healthy","timestamp":_now()}
 @app.get("/status")
 async def status():
-    return {"system_running":runtime.running,"supervisor_paused":supervisor.paused,"cycles_completed":supervisor.cycles_completed,"trading_mode":"paper","live_trading_enabled":False,
+    return {"system_running":runtime.running,"supervisor_paused":supervisor.paused,"kill_switch_active":runtime.kill_switch_active,"cycles_completed":supervisor.cycles_completed,"trading_mode":"paper","live_trading_enabled":False,
       "total_agents":len(AGENT_ROLES),"active_agents":0,"configured_agents":len(AGENT_ROLES),"execution_workers_active":False,
       "agents":[{"agent_id":i,"role":role,"active":False,"state":"on_demand_research_only","orders_submitted":0} for i,role in enumerate(AGENT_ROLES)],
       "cycles_completed":runtime.cycles_completed,"started_at":runtime.started_at,"last_error":runtime.last_error,"timestamp":_now()}
