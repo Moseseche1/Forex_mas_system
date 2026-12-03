@@ -13,6 +13,7 @@ from core.risk import size_position
 from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
+from services.mt5_portfolio import portfolio_provider, MT5Unavailable
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
 from core.safety_gates import evaluate_safety_gates
@@ -247,6 +248,27 @@ body{font:16px system-ui;background:#09111f;color:#e8eef8;margin:0;padding:22px}
 async function refresh(){try{const [s,h,a]=await Promise.all([fetch('/status').then(r=>r.json()),fetch('/health').then(r=>r.json()),fetch('/agents/registry').then(r=>r.json())]);document.getElementById('health').textContent=h.status;document.getElementById('paused').textContent=s.supervisor_paused?'PAUSED':'READY';document.getElementById('cycles').textContent=s.cycles_completed;document.getElementById('agents').textContent=JSON.stringify(a,null,2);}catch(e){document.getElementById('health').textContent='Unavailable';}}
 document.getElementById('refresh').onclick=refresh;document.getElementById('send').onclick=async()=>{const command=document.getElementById('command').value;const out=document.getElementById('output');out.textContent='Working…';try{const r=await fetch('/jarvis/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Command failed');out.textContent=JSON.stringify(d,null,2);}catch(e){out.textContent=String(e);}};refresh();
 </script></main></body></html>"""
+
+@app.get("/portfolio/status")
+async def portfolio_status(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    enabled=bool(settings.MT5_READ_ONLY_ENABLED)
+    return {**portfolio_provider.status(),"enabled":enabled,"connection":"enabled_but_not_checked" if enabled else "disabled_by_configuration","live_execution_enabled":False,"orders_submitted":0}
+
+@app.get("/portfolio/snapshot")
+async def portfolio_snapshot(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    if not settings.MT5_READ_ONLY_ENABLED:
+        raise HTTPException(status_code=503,detail="MT5 read-only adapter is disabled; enable it on the local Windows workstation")
+    try:
+        result=portfolio_provider.snapshot()
+        append_event("portfolio.snapshot",{"provider":result["provider"],"source_timestamp":result["source_timestamp"],"equity":result["account"]["equity"],"balance":result["account"]["balance"],"open_positions_count":result["open_positions_count"],"position_risk_complete":result["position_risk_complete"],"portfolio_evidence_verified":False},"mt5-portfolio")
+        return result
+    except MT5Unavailable as exc:
+        raise HTTPException(status_code=503,detail=str(exc))
+    except Exception:
+        logger.exception("Read-only MT5 portfolio snapshot failed")
+        raise HTTPException(status_code=502,detail="MT5 portfolio snapshot unavailable")
 
 @app.get("/market/status")
 async def market_status():
