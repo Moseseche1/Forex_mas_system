@@ -6,8 +6,8 @@ from services.portfolio_stress import PortfolioHistoricalStress
 
 
 NOW = datetime.now(timezone.utc)
-START = int(NOW.timestamp()) - 200 * INTERVAL
 INTERVAL = 300
+START = int(NOW.timestamp()) - 200 * INTERVAL
 
 
 def snapshot(positions, **updates):
