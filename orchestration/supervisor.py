@@ -51,7 +51,7 @@ def evaluate_portfolio_market_risk(diagnostics: dict[str, Any] | None) -> dict:
     ]
     worst = stress.get("worst_historical_scenario") if isinstance(stress, dict) else None
     worst_pnl = worst.get("pnl_account_currency") if isinstance(worst, dict) else None
-    worst_loss_fraction = stress.get("worst_loss_fraction_of_equity") if isinstance(stress, dict) else None
+    worst_loss_fraction = stress.get("worst_historical_loss_fraction_of_equity") if isinstance(stress, dict) else None
     return {
         "status": "diagnostics_complete_reviewable" if complete else "hold_for_review",
         "reason": None if complete else "portfolio_market_risk_diagnostics_incomplete",
