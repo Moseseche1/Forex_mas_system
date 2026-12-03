@@ -159,6 +159,14 @@ class PortfolioIntelligence:
                 "live_execution_enabled": False,
                 "orders_submitted": 0,
             }
+        elif not _valid_currency(result["account_currency"]):
+            result["currency_conversion"] = {
+                "conversion_complete": False,
+                "status": "blocked_account_currency_unavailable",
+                "blocking_reasons": ["account_currency_unavailable"],
+                "live_execution_enabled": False,
+                "orders_submitted": 0,
+            }
         else:
             from services.currency_conversion import CurrencyConversionGraph
 
