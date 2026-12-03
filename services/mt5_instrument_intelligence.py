@@ -18,6 +18,7 @@ class InstrumentIntelligenceUnavailable(RuntimeError):
 
 
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
+_NON_FX_CODES = {"XAU", "XAG", "XPT", "XPD", "BTC", "ETH", "LTC", "BCH", "XRP", "SOL"}
 
 
 def _number(value: Any) -> float | None:
@@ -72,7 +73,7 @@ class MT5InstrumentIntelligence:
     def _is_fx(info) -> bool:
         base = str(getattr(info, "currency_base", "") or "").upper()
         quote = str(getattr(info, "currency_profit", "") or "").upper()
-        return bool(_CURRENCY.fullmatch(base) and _CURRENCY.fullmatch(quote) and base != quote)
+        return bool(_CURRENCY.fullmatch(base) and _CURRENCY.fullmatch(quote) and base != quote and base not in _NON_FX_CODES and quote not in _NON_FX_CODES)
 
     def _inspect(self, mt5, info, now: datetime) -> dict:
         name = str(getattr(info, "name", "") or "")
@@ -85,9 +86,9 @@ class MT5InstrumentIntelligence:
         tick_size = _number(getattr(info, "trade_tick_size", None))
         tick_value_loss = _number(getattr(info, "trade_tick_value_loss", None))
         tick_value = _number(getattr(info, "trade_tick_value", None))
-        # A broker may omit the loss-side field. The generic tick value is
-        # exposed as a fallback but explicitly tagged; callers can enforce
-        # stricter policies before any risk calculation.
+        # A broker may omit the loss-side field. Expose the generic value for
+        # diagnostics, but block eligibility: risk sizing needs validated
+        # loss-side economics rather than an assumed symmetric tick value.
         tick_value_source = "loss_side"
         if not _positive(tick_value_loss):
             tick_value_loss = tick_value
@@ -111,6 +112,8 @@ class MT5InstrumentIntelligence:
             reasons.append("invalid_trade_tick_size")
         if not _positive(tick_value_loss):
             reasons.append("invalid_loss_tick_value")
+        elif tick_value_source == "generic_fallback":
+            reasons.append("loss_side_tick_value_unavailable_generic_fallback_only")
         if not _positive(contract_size):
             reasons.append("invalid_contract_size")
         if not _positive(volume_min) or not _positive(volume_step) or not _positive(volume_max):
