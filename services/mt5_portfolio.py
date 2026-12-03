@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -109,7 +110,7 @@ class MT5PortfolioProvider:
         terminal, account = self._connect(mt5)
         now = datetime.now(timezone.utc)
         try:
-            required = ("balance", "equity", "margin", "margin_free", "currency", "server", "company")
+            required = ("balance", "equity", "margin", "margin_free", "currency", "server", "company", "login")
             if any(not hasattr(account, field) for field in required):
                 raise MT5Unavailable("MT5 account response is missing required fields")
             balance, equity = float(account.balance), float(account.equity)
@@ -128,13 +129,13 @@ class MT5PortfolioProvider:
                 entry = float(getattr(position, "price_open", 0))
                 stop = float(getattr(position, "sl", 0))
                 kind = int(getattr(position, "type", -1))
-                if not symbol or not self._finite_positive(volume) or not self._finite_positive(entry) or not self._finite_positive(stop):
+                if kind not in {getattr(mt5, "POSITION_TYPE_BUY", 0), getattr(mt5, "POSITION_TYPE_SELL", 1)} or not symbol or not self._finite_positive(volume) or not self._finite_positive(entry) or not self._finite_positive(stop):
                     risk_complete = False
                     position_rows.append({"symbol": symbol or "unknown", "risk_status": "missing_or_invalid_stop_or_position_data"})
                     continue
                 order_type = getattr(mt5, "ORDER_TYPE_BUY", 0) if kind == getattr(mt5, "POSITION_TYPE_BUY", 0) else getattr(mt5, "ORDER_TYPE_SELL", 1)
                 pnl_at_stop = mt5.order_calc_profit(order_type, symbol, volume, entry, stop)
-                if pnl_at_stop is None or float(pnl_at_stop) >= 0:
+                if pnl_at_stop is None or not isfinite(float(pnl_at_stop)) or float(pnl_at_stop) >= 0:
                     risk_complete = False
                     position_rows.append({"symbol": symbol, "volume": volume, "risk_status": "stop_loss_risk_unverifiable"})
                     continue
