@@ -145,11 +145,13 @@ class MT5MarketDataProvider:
                     errors.append("invalid_tick_volume")
                     continue
                 timestamps.append(ts)
+                dtype = getattr(row, "dtype", None)
+                field_names = getattr(dtype, "names", None) or ()
                 bars.append({
                     "timestamp": datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(),
                     "time_unix": ts, "open": o, "high": h, "low": low,
                     "close": close, "tick_volume": int(volume),
-                    "spread_points": int(row["spread"]) if "spread" in getattr(row, "dtype", ()).names else None,
+                    "spread_points": int(row["spread"]) if "spread" in field_names else (int(row.get("spread", 0)) if isinstance(row, dict) and "spread" in row else None),
                 })
             if not bars:
                 raise MT5MarketDataUnavailable("No valid completed candles remained after validation")
