@@ -8,6 +8,72 @@ from integrations.model_router import route_analysis
 from services.audit_store import append_event, remember
 from core.risk_controls import evaluate_risk_controls
 
+
+def evaluate_portfolio_market_risk(diagnostics: dict[str, Any] | None) -> dict:
+    """Classify portfolio diagnostics without turning them into trade approval.
+
+    Missing or incomplete diagnostics create a review hold. A complete bundle
+    remains descriptive: correlations and historical scenarios are exposed for
+    operator interpretation, with no invented universal risk thresholds.
+    """
+    if not isinstance(diagnostics, dict):
+        return {
+            "status": "hold_for_review",
+            "reason": "portfolio_market_risk_diagnostics_missing",
+            "components": {},
+            "review_required": True,
+            "approval_ready": False,
+            "live_execution_enabled": False,
+            "orders_submitted": 0,
+        }
+
+    bundle = diagnostics.get("market_risk_diagnostics")
+    components = bundle.get("components") if isinstance(bundle, dict) else None
+    required = (
+        "native_currency_exposure",
+        "gross_currency_concentration",
+        "statistical_correlation",
+        "historical_stress",
+    )
+    complete = (
+        isinstance(bundle, dict)
+        and bundle.get("status") == "complete_diagnostic_only"
+        and isinstance(components, dict)
+        and all(components.get(key) is True for key in required)
+    )
+    correlation = diagnostics.get("statistical_correlation")
+    stress = diagnostics.get("historical_stress")
+    pairs = correlation.get("pairs", []) if isinstance(correlation, dict) else []
+    correlations = [
+        row.get("correlation") for row in pairs
+        if isinstance(row, dict) and isinstance(row.get("correlation"), (int, float))
+        and not isinstance(row.get("correlation"), bool)
+    ]
+    worst = stress.get("worst_historical_scenario") if isinstance(stress, dict) else None
+    worst_pnl = worst.get("pnl_account_currency") if isinstance(worst, dict) else None
+    worst_loss_fraction = stress.get("worst_historical_loss_fraction_of_equity") if isinstance(stress, dict) else None
+    return {
+        "status": "diagnostics_complete_reviewable" if complete else "hold_for_review",
+        "reason": None if complete else "portfolio_market_risk_diagnostics_incomplete",
+        "components": {key: components.get(key) is True for key in required}
+            if isinstance(components, dict) else {key: False for key in required},
+        "observations": {
+            "correlation_pair_count": len(pairs) if isinstance(pairs, list) else 0,
+            "absolute_correlations": [abs(value) for value in correlations],
+            "worst_historical_scenario_pnl_account_currency": worst_pnl,
+            "worst_loss_fraction_of_equity": worst_loss_fraction,
+        },
+        "interpretation": (
+            "Descriptive diagnostics only. Review correlation and historical stress in context; "
+            "no universal thresholds are applied and these metrics do not authorize a trade."
+        ),
+        "review_required": True,
+        "approval_ready": False,
+        "live_execution_enabled": False,
+        "orders_submitted": 0,
+    }
+
+
 class OlympusSupervisor:
     def __init__(self, *, max_concurrent_cycles: int=1):
         self._semaphore=asyncio.Semaphore(max(1,max_concurrent_cycles))
@@ -19,19 +85,39 @@ class OlympusSupervisor:
                         max_bar_volatility: float=.01,
                         risk_evidence: dict[str,Any]|None=None,
                         risk_limits: dict[str,float]|None=None,
+                        portfolio_market_risk: dict[str,Any]|None=None,
                         model_router: Callable[[dict],Awaitable[dict]]=route_analysis) -> dict:
         trace_id=str(uuid.uuid4())
         if self.paused:
             append_event("cycle.rejected",{"reason":"supervisor_paused"},trace_id)
-            return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
+            return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False,
+                    "live_execution_enabled":False,"orders_submitted":0}
         async with self._semaphore:
             if self.paused:
                 append_event("cycle.rejected",{"reason":"supervisor_paused_before_cycle"},trace_id)
-                return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
+                return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False,
+                        "live_execution_enabled":False,"orders_submitted":0}
             if snapshot.get("market_data_fresh") is not True:
                 append_event("cycle.rejected",{"reason":"market_data_stale_or_unverified"},trace_id)
                 return {"status":"rejected","decision":"no_trade","reason":"market_data_stale_or_unverified",
-                    "trace_id":trace_id,"mode":"research_only","live_orders_sent":False}
+                    "trace_id":trace_id,"mode":"research_only","live_orders_sent":False,
+                    "live_execution_enabled":False,"orders_submitted":0}
+
+            market_risk_result = None
+            if portfolio_market_risk is not None:
+                market_risk_result = evaluate_portfolio_market_risk(portfolio_market_risk)
+                append_event("portfolio_market_risk.reviewed",{
+                    "status":market_risk_result["status"],
+                    "reason":market_risk_result["reason"],
+                    "components":market_risk_result["components"],
+                    "live_execution_enabled":False,"orders_submitted":0},trace_id)
+                if market_risk_result["status"] == "hold_for_review":
+                    return {"status":"hold_for_review","decision":"no_trade",
+                        "reason":market_risk_result["reason"],
+                        "portfolio_market_risk_evaluation":market_risk_result,
+                        "trace_id":trace_id,"mode":"research_only",
+                        "live_execution_enabled":False,"live_orders_sent":False,"orders_submitted":0}
+
             evidence=dict(risk_evidence or {})
             evidence["risk_fraction"]=risk_fraction
             evidence["market_feed_fresh"]=snapshot.get("market_data_fresh") is True
@@ -42,8 +128,9 @@ class OlympusSupervisor:
                 "checks":risk_result["checks"],"checks_failed":risk_result["checks_failed"]},trace_id)
             if risk_result["status"]!="eligible_for_research_review":
                 return {"status":"blocked","decision":"no_trade","reason":"risk_gate_blocked",
-                    "risk_evaluation":risk_result,"trace_id":trace_id,"mode":"research_only",
-                    "live_execution_enabled":False,"live_orders_sent":False}
+                    "risk_evaluation":risk_result,"portfolio_market_risk_evaluation":market_risk_result,
+                    "trace_id":trace_id,"mode":"research_only",
+                    "live_execution_enabled":False,"live_orders_sent":False,"orders_submitted":0}
             started=datetime.now(timezone.utc).isoformat()
             append_event("cycle.started",{"started_at":started,"symbol":snapshot.get("symbol"),
                 "timeframe":snapshot.get("timeframe"),"mode":"research_only"},trace_id)
@@ -65,13 +152,16 @@ class OlympusSupervisor:
                 result={"status":"completed","trace_id":trace_id,"decision":final,
                     "deterministic_research":deterministic,"model_consensus":models,
                     "risk_evaluation":risk_result,
-                    "mode":"research_only","live_execution_enabled":False,"live_orders_sent":False}
+                    "portfolio_market_risk_evaluation":market_risk_result,
+                    "mode":"research_only","live_execution_enabled":False,"live_orders_sent":False,
+                    "orders_submitted":0}
                 append_event("cycle.completed",{"decision":final,"model_status":models.get("status"),
-                    "live_orders_sent":False},trace_id)
+                    "live_orders_sent":False,"orders_submitted":0},trace_id)
                 remember("research_cycle",str(snapshot.get("symbol","unknown")),{
                     "decision":final,"deterministic_decision":deterministic["decision"],
                     "model_status":models.get("status"),"risk_fraction":risk_fraction,
-                    "current_drawdown":current_drawdown,"risk_evaluation":risk_result},trace_id)
+                    "current_drawdown":current_drawdown,"risk_evaluation":risk_result,
+                    "portfolio_market_risk_evaluation":market_risk_result},trace_id)
                 self.cycles_completed+=1
                 return result
             except Exception as exc:
