@@ -25,6 +25,10 @@ class OlympusSupervisor:
             if self.paused:
                 append_event("cycle.rejected",{"reason":"supervisor_paused_before_cycle"},trace_id)
                 return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
+            if snapshot.get("market_data_fresh") is not True:
+                append_event("cycle.rejected",{"reason":"market_data_stale_or_unverified"},trace_id)
+                return {"status":"rejected","decision":"no_trade","reason":"market_data_stale_or_unverified",
+                    "trace_id":trace_id,"mode":"research_only","live_orders_sent":False}
             started=datetime.now(timezone.utc).isoformat()
             append_event("cycle.started",{"started_at":started,"symbol":snapshot.get("symbol"),
                 "timeframe":snapshot.get("timeframe"),"mode":"research_only"},trace_id)
