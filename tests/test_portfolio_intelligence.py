@@ -52,3 +52,47 @@ def test_provenance_unverified_blocks():
 
 def test_invalid_cap_rejected():
     with pytest.raises(ValueError): PortfolioIntelligence.analyze(snap([]),specs(),max_open_risk_fraction=.04)
+
+
+def market_quotes():
+    return {
+        "EURUSDm": {"bid": 1.10, "ask": 1.11, "quote_age_seconds": 1,
+                    "is_fresh": True, "source": "metatrader5_local_terminal"},
+        "GBPUSDm": {"bid": 1.25, "ask": 1.26, "quote_age_seconds": 1,
+                    "is_fresh": True, "source": "metatrader5_local_terminal"},
+    }
+
+
+def test_portfolio_workflow_attaches_account_currency_conversion():
+    positions = [{"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1}]
+    result = PortfolioIntelligence.analyze_with_conversion(snap(positions), specs(), market_quotes())
+    conversion = result["currency_conversion"]
+    assert conversion["conversion_complete"] is True
+    assert conversion["account_currency"] == "USD"
+    assert conversion["status"] == "complete_diagnostic_only"
+    assert result["approval_ready"] is False
+    assert result["live_execution_enabled"] is False
+    assert result["orders_submitted"] == 0
+
+
+def test_incomplete_native_exposure_prevents_conversion():
+    positions = [{"symbol": "MISSING", "side": "buy", "volume": 0.1, "entry_price": 1.1}]
+    result = PortfolioIntelligence.analyze_with_conversion(snap(positions), specs(), market_quotes())
+    assert result["currency_conversion"]["conversion_complete"] is False
+    assert result["currency_conversion"]["status"] == "blocked_incomplete_native_exposure"
+    assert result["approval_ready"] is False
+
+
+def test_missing_conversion_quote_blocks_account_currency_total():
+    positions = [{"symbol": "EURUSDm", "side": "buy", "volume": 0.1, "entry_price": 1.1}]
+    quotes = market_quotes()
+    quotes["EURUSDm"]["is_fresh"] = False
+    result = PortfolioIntelligence.analyze_with_conversion(snap(positions), specs(), quotes)
+    assert result["currency_conversion"]["conversion_complete"] is False
+    assert result["currency_conversion"]["net_account_currency_amount"] is None
+    assert result["approval_ready"] is False
+
+
+def test_conversion_api_rejects_non_dictionary_quotes():
+    with pytest.raises(ValueError):
+        PortfolioIntelligence.analyze_with_conversion(snap([]), specs(), [])
