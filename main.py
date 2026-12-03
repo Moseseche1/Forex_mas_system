@@ -170,9 +170,9 @@ async def agents_registry():
 
 class RiskEvaluationRequest(BaseModel):
     risk_fraction:float=Field(gt=0,le=.01)
-    daily_drawdown:float=Field(ge=0,lt=1)
-    weekly_drawdown:float=Field(ge=0,lt=1)
-    open_risk_fraction:float=Field(ge=0,lt=1)
+    daily_drawdown:float|None=Field(default=None,ge=0,lt=1)
+    weekly_drawdown:float|None=Field(default=None,ge=0,lt=1)
+    open_risk_fraction:float|None=Field(default=None,ge=0,lt=1)
     spread_pips:float=Field(ge=0)
     market_feed_fresh:bool
     kill_switch_active:bool
@@ -410,7 +410,8 @@ async def orchestration_cycle(request:OrchestrationRequest):
         feed_fresh=quality["fresh"] and quote.get("is_fresh") is True
         risk_evidence={"daily_drawdown":request.daily_drawdown,"weekly_drawdown":request.weekly_drawdown,
             "open_risk_fraction":request.open_risk_fraction,"spread_pips":spread_pips,
-            "kill_switch_active":runtime.kill_switch_active}
+            "kill_switch_active":runtime.kill_switch_active,"portfolio_evidence_verified":False,
+            "portfolio_evidence_source":"not_connected"}
         snapshot={"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],
             "source":"OANDA","market_data_fresh":feed_fresh,"market_data_quality":quality,
             "quote_fresh":quote.get("is_fresh") is True,"spread_pips":spread_pips,"risk_evidence":risk_evidence,
