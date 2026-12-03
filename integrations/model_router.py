@@ -35,12 +35,12 @@ class ProviderError(RuntimeError):
 
 def configured_providers() -> list[dict[str, str]]:
     providers = []
-    if os.getenv("XAI_API_KEY"):
-        providers.append({"name": "xai", "key": os.environ["XAI_API_KEY"], "model": os.getenv("XAI_MODEL", "grok-4.7")})
-    if os.getenv("OPENAI_API_KEY"):
-        providers.append({"name": "openai", "key": os.environ["OPENAI_API_KEY"], "model": os.getenv("OPENAI_MODEL", "gpt-6.2-astra")})
-    if os.getenv("ANTHROPIC_API_KEY"):
-        providers.append({"name": "anthropic", "key": os.environ["ANTHROPIC_API_KEY"], "model": os.getenv("ANTHROPIC_MODEL", "claude-opus-5-5")})
+    if os.getenv("XAI_API_KEY") and os.getenv("XAI_MODEL"):
+        providers.append({"name": "xai", "key": os.environ["XAI_API_KEY"], "model": os.environ["XAI_MODEL"]})
+    if os.getenv("OPENAI_API_KEY") and os.getenv("OPENAI_MODEL"):
+        providers.append({"name": "openai", "key": os.environ["OPENAI_API_KEY"], "model": os.environ["OPENAI_MODEL"]})
+    if os.getenv("ANTHROPIC_API_KEY") and os.getenv("ANTHROPIC_MODEL"):
+        providers.append({"name": "anthropic", "key": os.environ["ANTHROPIC_API_KEY"], "model": os.environ["ANTHROPIC_MODEL"]})
     return providers
 
 
