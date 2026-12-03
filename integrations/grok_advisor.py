@@ -56,6 +56,8 @@ async def analyze_snapshot(
     timeout_seconds: float = 15.0,
 ) -> dict[str, Any]:
     """Return a validated advisory; no execution capability is available here."""
+    if not isinstance(snapshot, dict) or not snapshot:
+        raise ValueError("snapshot must be a non-empty dictionary")
     key = api_key or os.getenv("XAI_API_KEY")
     if not key:
         return {
@@ -64,8 +66,6 @@ async def analyze_snapshot(
             "advisory_only": True,
             "execution_authority": False,
         }
-    if not isinstance(snapshot, dict) or not snapshot:
-        raise ValueError("snapshot must be a non-empty dictionary")
 
     selected_model = model or os.getenv("XAI_MODEL", "grok-4.7")
     instructions = (
