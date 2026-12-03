@@ -54,6 +54,14 @@ def validate_runtime_config() -> dict:
         errors.append("RISK_PER_TRADE must be greater than zero and no more than 1%")
     if not 0 < settings.MAX_DRAWDOWN <= 0.03:
         errors.append("MAX_DRAWDOWN must be greater than zero and no more than 3%")
+    if not 0 < settings.MAX_DAILY_DRAWDOWN <= 0.03:
+        errors.append("MAX_DAILY_DRAWDOWN must not exceed 3%")
+    if not 0 < settings.MAX_WEEKLY_DRAWDOWN <= 0.05:
+        errors.append("MAX_WEEKLY_DRAWDOWN must not exceed 5%")
+    if not 0 < settings.MAX_OPEN_RISK <= 0.03:
+        errors.append("MAX_OPEN_RISK must not exceed 3%")
+    if not 0 < settings.MAX_SPREAD_PIPS <= 3.0:
+        errors.append("MAX_SPREAD_PIPS must be positive and no more than 3 pips")
     if not settings.OANDA_API_URL.startswith("https://"):
         errors.append("OANDA_API_URL must use HTTPS")
     token = settings.KILL_SWITCH_TOKEN
