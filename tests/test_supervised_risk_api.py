@@ -41,4 +41,6 @@ def test_supervised_cycle_passes_measured_quote_and_required_portfolio_evidence(
     assert evidence["spread_pips"]==2.0
     assert evidence["daily_drawdown"]==.01 and evidence["weekly_drawdown"]==.02
     assert evidence["open_risk_fraction"]==.01
+    assert evidence["portfolio_evidence_verified"] is False
+    assert evidence["portfolio_evidence_source"]=="not_connected"
     assert captured["snapshot"]["market_data_fresh"] is True
