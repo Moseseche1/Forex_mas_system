@@ -94,3 +94,18 @@ The API validates safety-critical configuration at startup and refuses to start 
 7. Only after independent review, consider a separately isolated MT5 Windows worker. It must have its own hard risk gate, idempotency, reconciliation, kill switch and explicit operator enablement.
 
 No return or accuracy is promised. Do not run live funds based on backtest output.
+
+
+## Supervised risk and research diagnostics
+
+Every supervised orchestration cycle now requires complete risk evidence before any model provider is called. Required operator-supplied portfolio evidence includes daily drawdown, weekly drawdown and aggregate open risk. The cycle independently measures current quote spread from the read-only OANDA pricing endpoint, checks both quote and completed-candle freshness, and reads the internal emergency kill-switch state. Missing or breached evidence blocks the cycle and is written to the audit ledger. The emergency stop is latched; an authenticated POST /kill/reset is required before research runtime can be started again. Resetting this latch does not enable broker execution.
+
+The deterministic ensemble now includes:
+- Trend persistence using a 20-bar efficiency ratio.
+- Market structure using a 20-bar closing-price breakout check; contradictory breakouts veto a directional conclusion.
+- Realized volatility using the latest 20 returns.
+- Three-way directional voting across EMA trend, RSI momentum and trend persistence. Volatility, risk or contradictory structure can veto.
+
+Historical simulation now reports per-trade risk amount, R-multiple, expectancy in R, average win/loss, maximum consecutive losses and total commission. It validates finite numeric inputs and records both a dataset fingerprint and a separate simulation fingerprint that includes the full backtest configuration. These remain modelled OHLC assumptions, not broker fills or a guarantee of real execution costs.
+
+The supervised cycle request now requires daily_drawdown, weekly_drawdown and open_risk_fraction. These values must come from a trusted portfolio/accounting source before a real connected workflow is considered. Do not manually guess them. No broker execution interface is present.
