@@ -36,3 +36,10 @@ The portfolio analyzer now tracks gross currency units by summing the absolute c
 Call PortfolioIntelligence.analyze_with_concentration(snapshot, instruments, quotes) for an account-currency concentration diagnostic. It converts each currency's gross native units using fresh, exact-symbol MT5 quotes, then reports currency shares, the Herfindahl-Hirschman Index (HHI), effective currency count, and largest currency share. Any incomplete native exposure or missing/stale conversion path blocks the concentration result.
 
 HHI is descriptive only. No universal risk threshold is imposed here. The diagnostic does not estimate statistical correlation, covariance, VaR, expected shortfall, stop-loss risk, or margin. It never changes approval_ready and never authorizes trading.
+
+
+
+## Unified market-risk diagnostics — Phase 10
+Call `PortfolioIntelligence.analyze_with_market_risk(snapshot, instruments, quotes, candles_by_symbol, timeframe=...)` to assemble native exposure, gross currency concentration, statistical return correlation, and synchronized historical stress results in one response.
+
+The method preserves each component's own status and blocked reasons. Correlation and stress use only exact held-position symbols and completed local MT5 candles. Missing inputs produce partial/blocked diagnostics rather than an assumed zero risk. A complete diagnostic bundle is still not approval to trade; portfolio provenance remains an independent gate and all execution flags remain disabled.
