@@ -32,6 +32,8 @@ def test_router_requires_two_aligned_adequate_votes(monkeypatch):
 def test_router_accepts_two_aligned_votes_as_research_only(monkeypatch):
     monkeypatch.setenv("XAI_API_KEY", "test-xai")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("XAI_MODEL", "test-xai-model")
+    monkeypatch.setenv("OPENAI_MODEL", "test-openai-model")
     async def fake_call(provider, snapshot, timeout):
         return {"provider": provider["name"], "model": provider["model"], "decision": "long",
                 "confidence": 0.8, "rationale": "test", "risk_flags": [], "data_quality": "adequate"}
