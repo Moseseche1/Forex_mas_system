@@ -298,3 +298,93 @@ class PortfolioIntelligence:
         result["orders_submitted"] = 0
         return result
 
+
+
+    @staticmethod
+    def analyze_with_market_risk(
+        snapshot: dict,
+        instruments: dict[str, dict],
+        quotes: dict[str, dict],
+        candles_by_symbol: dict[str, dict],
+        *,
+        timeframe: str,
+        min_correlation_samples: int = 100,
+        correlation_window: int = 200,
+        min_stress_scenarios: int = 100,
+        max_capture_age_seconds: float = 300.0,
+    ) -> dict:
+        """Combine exposure, concentration, correlation and historical stress diagnostics.
+
+        This is an aggregation convenience only. Each diagnostic keeps its own
+        data-quality status and limitations; none can authorize broker execution.
+        """
+        if not isinstance(candles_by_symbol, dict):
+            raise ValueError("candles_by_symbol must be a dictionary")
+        result = PortfolioIntelligence.analyze_with_concentration(
+            snapshot, instruments, quotes
+        )
+        positions = snapshot.get("positions") if isinstance(snapshot, dict) else None
+        symbols = sorted({
+            row.get("symbol") for row in (positions or [])
+            if isinstance(row, dict) and isinstance(row.get("symbol"), str)
+        })
+        selected_candles = {
+            symbol: candles_by_symbol[symbol]
+            for symbol in symbols if symbol in candles_by_symbol
+        }
+
+        from services.statistical_correlation import StatisticalCorrelation
+        from services.portfolio_stress import PortfolioHistoricalStress
+
+        try:
+            correlation = StatisticalCorrelation.analyze(
+                selected_candles,
+                timeframe=timeframe,
+                min_samples=min_correlation_samples,
+                window=max(correlation_window, min_correlation_samples),
+                max_capture_age_seconds=max_capture_age_seconds,
+            )
+        except ValueError as exc:
+            correlation = {
+                "provider": "olympus_statistical_correlation",
+                "status": "blocked_insufficient_or_invalid_inputs",
+                "blocking_reasons": [str(exc)],
+                "correlation_matrix": {},
+                "pairs": [],
+                "approval_ready": False,
+                "research_only": True,
+                "read_only": True,
+                "live_execution_enabled": False,
+                "orders_submitted": 0,
+            }
+
+        stress = PortfolioHistoricalStress.analyze(
+            snapshot,
+            instruments,
+            quotes,
+            selected_candles,
+            timeframe=timeframe,
+            min_scenarios=min_stress_scenarios,
+            max_capture_age_seconds=max_capture_age_seconds,
+        )
+        result["statistical_correlation"] = correlation
+        result["historical_stress"] = stress
+        result["market_risk_diagnostics"] = {
+            "status": (
+                "complete_diagnostic_only"
+                if correlation.get("status") == "calculated_diagnostic_only"
+                and stress.get("status") == "calculated_historical_diagnostic_only"
+                else "partially_available_or_blocked"
+            ),
+            "components": {
+                "native_currency_exposure": result.get("exposure_complete") is True,
+                "gross_currency_concentration": result.get("currency_concentration", {}).get("concentration_complete") is True,
+                "statistical_correlation": correlation.get("status") == "calculated_diagnostic_only",
+                "historical_stress": stress.get("status") == "calculated_historical_diagnostic_only",
+            },
+            "not_a_trade_approval": True,
+        }
+        result["approval_ready"] = False
+        result["live_execution_enabled"] = False
+        result["orders_submitted"] = 0
+        return result
