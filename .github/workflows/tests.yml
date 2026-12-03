@@ -1,9 +1,9 @@
 name: Olympus tests
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feat/**"]
   push:
-    branches: [main, feat/grok-jarvis-intelligence-layer]
+    branches: [main, "feat/**"]
 permissions:
   contents: read
 jobs:

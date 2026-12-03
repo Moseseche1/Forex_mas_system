@@ -1,9 +1,9 @@
 name: Olympus FX CI
 on:
   push:
-    branches: [main, "hardening/**"]
+    branches: [main, "hardening/**", "feat/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "feat/**"]
   workflow_dispatch:
 permissions:
   contents: read

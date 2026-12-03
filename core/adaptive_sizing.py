@@ -79,8 +79,8 @@ def calculate_adaptive_position(
         raise ValueError("minimum_confidence must be in (0, 1]")
     if v["observed_volatility_ratio"] <= 0 or v["target_volatility_ratio"] <= 0:
         raise ValueError("volatility ratios must be positive")
-    if not 0 <= v["open_risk_fraction"] <= 0.03:
-        raise ValueError("open_risk_fraction must be between 0 and 3%")
+    if v["open_risk_fraction"] < 0:
+        raise ValueError("open_risk_fraction must be non-negative")
     if not 0 < v["max_open_risk_fraction"] <= 0.03:
         raise ValueError("max_open_risk_fraction must be in (0, 3%]")
     if v["open_risk_fraction"] > v["max_open_risk_fraction"]:
