@@ -18,9 +18,12 @@ class Settings:
     TOTAL_AGENTS = max(1, min(50, int(os.getenv("TOTAL_AGENTS", "7"))))
     RISK_PER_TRADE = float(os.getenv("RISK_PER_TRADE", "0.01"))
     MAX_DRAWDOWN = float(os.getenv("MAX_DRAWDOWN", "0.03"))
-    MT5_ACCOUNT_LOGIN = os.getenv("MT5_ACCOUNT_LOGIN", "")
-    MT5_ACCOUNT_PASSWORD = os.getenv("MT5_ACCOUNT_PASSWORD", "")
-    MT5_ACCOUNT_SERVER = os.getenv("MT5_ACCOUNT_SERVER", "")
+    MAX_DAILY_DRAWDOWN = float(os.getenv("MAX_DAILY_DRAWDOWN", "0.03"))
+    MAX_WEEKLY_DRAWDOWN = float(os.getenv("MAX_WEEKLY_DRAWDOWN", "0.05"))
+    MAX_OPEN_RISK = float(os.getenv("MAX_OPEN_RISK", "0.03"))
+    MAX_SPREAD_PIPS = float(os.getenv("MAX_SPREAD_PIPS", "3.0"))
+    MT5_READ_ONLY_ENABLED = _bool("MT5_READ_ONLY_ENABLED", False)
+    OLYMPUS_PORTFOLIO_DB = os.getenv("OLYMPUS_PORTFOLIO_DB", "data/portfolio.sqlite3")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     TRADING_MODE = os.getenv("TRADING_MODE", "paper").lower()
     ALLOW_LIVE_TRADING = _bool("ALLOW_LIVE_TRADING", False)
@@ -37,3 +40,34 @@ class Settings:
         return self.ENVIRONMENT == "production"
 
 settings = Settings()
+
+
+def validate_runtime_config() -> dict:
+    """Validate non-negotiable safety settings before the API starts."""
+    errors, warnings = [], []
+    if settings.ALLOW_LIVE_TRADING:
+        errors.append("ALLOW_LIVE_TRADING must remain false in this research build")
+    if settings.TRADING_MODE not in {"paper", "research"}:
+        errors.append("TRADING_MODE must be paper or research")
+    if not 0 < settings.RISK_PER_TRADE <= 0.01:
+        errors.append("RISK_PER_TRADE must be greater than zero and no more than 1%")
+    if not 0 < settings.MAX_DRAWDOWN <= 0.03:
+        errors.append("MAX_DRAWDOWN must be greater than zero and no more than 3%")
+    if not 0 < settings.MAX_DAILY_DRAWDOWN <= 0.03:
+        errors.append("MAX_DAILY_DRAWDOWN must not exceed 3%")
+    if not 0 < settings.MAX_WEEKLY_DRAWDOWN <= 0.05:
+        errors.append("MAX_WEEKLY_DRAWDOWN must not exceed 5%")
+    if not 0 < settings.MAX_OPEN_RISK <= 0.03:
+        errors.append("MAX_OPEN_RISK must not exceed 3%")
+    if not 0 < settings.MAX_SPREAD_PIPS <= 3.0:
+        errors.append("MAX_SPREAD_PIPS must be positive and no more than 3 pips")
+    if not settings.OANDA_API_URL.startswith("https://"):
+        errors.append("OANDA_API_URL must use HTTPS")
+    token = settings.KILL_SWITCH_TOKEN
+    if settings.is_production and (len(token) < 32 or token.lower().startswith("replace-with")):
+        errors.append("Production requires a unique KILL_SWITCH_TOKEN of at least 32 characters")
+    elif token and (len(token) < 32 or token.lower().startswith("replace-with")):
+        errors.append("Configured KILL_SWITCH_TOKEN must be unique and at least 32 characters")
+    if not settings.OANDA_API_KEY or not settings.OANDA_ACCOUNT_ID:
+        warnings.append("OANDA read-only market data is not configured")
+    return {"valid": not errors, "errors": errors, "warnings": warnings, "live_execution_enabled": False}
