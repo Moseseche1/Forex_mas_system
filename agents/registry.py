@@ -13,7 +13,13 @@ PLANNED=[
  {"id":"sentiment","status":"planned","requires":["licensed_sentiment_feed","source_attribution"],"authority":"context_only"},
  {"id":"liquidity_microstructure","status":"planned","requires":["broker_depth_or_tick_data","spread_history"],"authority":"veto_only"},
 ]
+RESEARCH_SPECIALISTS=[
+ {"id":"trend_persistence","status":"active","method":"20-bar Kaufman-style efficiency ratio","authority":"research_vote"},
+ {"id":"market_structure","status":"active","method":"20-bar close breakout check","authority":"contradiction_veto"},
+ {"id":"realized_volatility","status":"active","method":"20-return sample standard deviation","authority":"volatility_veto"},
+]
 def get_agent_registry() -> dict:
-    return {"active_agents":ACTIVE,"planned_agents":PLANNED,"active_count":len(ACTIVE),
+    return {"active_agents":ACTIVE,"research_specialists":RESEARCH_SPECIALISTS,
+        "planned_agents":PLANNED,"active_count":len(ACTIVE),"research_specialist_count":len(RESEARCH_SPECIALISTS),
         "planned_count":len(PLANNED),"execution_agents":0,"live_execution_enabled":False,
-        "note":"Planned agents remain inactive until their required evidence feeds are connected and validated."}
+        "note":"Research specialists use only validated price history. Planned external-data agents remain inactive until their evidence feeds are connected and validated."}
