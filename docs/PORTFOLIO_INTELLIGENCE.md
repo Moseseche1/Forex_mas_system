@@ -43,3 +43,30 @@ HHI is descriptive only. No universal risk threshold is imposed here. The diagno
 Call `PortfolioIntelligence.analyze_with_market_risk(snapshot, instruments, quotes, candles_by_symbol, timeframe=...)` to assemble native exposure, gross currency concentration, statistical return correlation, and synchronized historical stress results in one response.
 
 The method preserves each component's own status and blocked reasons. Correlation and stress use only exact held-position symbols and completed local MT5 candles. Missing inputs produce partial/blocked diagnostics rather than an assumed zero risk. A complete diagnostic bundle is still not approval to trade; portfolio provenance remains an independent gate and all execution flags remain disabled.
+
+
+## Supervisor integration — Phase 11
+
+The supervisor accepts an optional `portfolio_market_risk` diagnostic bundle from
+`PortfolioIntelligence.analyze_with_market_risk(...)`. When supplied, it checks
+that native exposure, gross concentration, statistical correlation, and historical
+stress are all explicitly complete. Missing or incomplete components produce
+`hold_for_review` and prevent specialist/model calls for that cycle.
+
+A complete bundle is classified as `diagnostics_complete_reviewable`. The
+supervisor records the available correlation-pair count, absolute correlation
+observations, and worst historical stress result for operator interpretation.
+It deliberately applies no universal correlation or stress threshold: those
+statistics depend on instrument mix, timeframe, sample window, and account context.
+
+This is an additional review layer, not a replacement for the existing hard
+risk controls. Daily and weekly drawdown, per-trade risk, aggregate open risk,
+spread, fresh market data, verified portfolio provenance, and the kill switch
+remain independent gates and always take precedence. A complete diagnostic
+bundle never sets `approval_ready`, never authorizes a trade, and never enables
+broker execution. Legacy supervisor callers that do not supply the optional
+bundle retain their existing behavior; production wiring must provide the
+diagnostic bundle before relying on this additional gate.
+
+All supervisor responses preserve `live_execution_enabled=false` and
+`orders_submitted=0`. No MT5 order methods or execution adapter are introduced.
