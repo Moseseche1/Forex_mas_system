@@ -8,7 +8,7 @@ def snap(positions,**kw):
 
 
 def specs():
-    return {"EURUSDm":{"currency_base":"EUR","currency_profit":"USD","trade_contract_size":100000},
+    return {"EURUSDm":{"currency_base":"EUR","currency_profit":"USD","trade_contract_size":100000,"research_eligible":True},
             "GBPUSDm":{"currency_base":"GBP","currency_profit":"USD","trade_contract_size":100000}}
 
 
