@@ -2,7 +2,7 @@ import asyncio
 from orchestration.supervisor import OlympusSupervisor
 
 def safe_risk_evidence(**overrides):
-    data={"daily_drawdown":.01,"weekly_drawdown":.02,"open_risk_fraction":.01,"spread_pips":1.0,"kill_switch_active":False}
+    data={"daily_drawdown":.01,"weekly_drawdown":.02,"open_risk_fraction":.01,"spread_pips":1.0,"kill_switch_active":False,"portfolio_evidence_verified":True}
     data.update(overrides)
     return data
 
