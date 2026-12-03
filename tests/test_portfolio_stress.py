@@ -6,7 +6,7 @@ from services.portfolio_stress import PortfolioHistoricalStress
 
 
 NOW = datetime.now(timezone.utc)
-START = 1_800_000_000
+START = int(NOW.timestamp()) - 200 * INTERVAL
 INTERVAL = 300
 
 
@@ -222,3 +222,31 @@ def test_same_symbol_multiple_positions_are_aggregated_in_scenario():
     assert result["status"] == "calculated_historical_diagnostic_only"
     assert result["symbols"] == ["EURUSDm"]
     assert result["scenario_count"] == 130
+
+
+def test_future_candle_timestamp_blocks():
+    returns = [0.001 * sin(i * .3) for i in range(130)]
+    instruments, quotes = market()
+    eur = candle(prices(returns))
+    eur["bars"][-1]["time_unix"] = int(NOW.timestamp()) + INTERVAL
+    result = PortfolioHistoricalStress.analyze(
+        snapshot(POSITIONS), instruments, quotes,
+        {"EURUSDm": eur, "GBPUSDm": candle(prices(returns))},
+        timeframe="M5", now=NOW,
+    )
+    assert result["status"] == "blocked_invalid_market_data"
+    assert any("future_candle_timestamp" in item for item in result["blocking_reasons"])
+
+
+def test_stale_candle_capture_blocks():
+    from datetime import timedelta
+    returns = [0.001 * sin(i * .3) for i in range(130)]
+    instruments, quotes = market()
+    result = PortfolioHistoricalStress.analyze(
+        snapshot(POSITIONS), instruments, quotes,
+        {"EURUSDm": candle(prices(returns), captured=NOW - timedelta(days=1)),
+         "GBPUSDm": candle(prices(returns))},
+        timeframe="M5", now=NOW,
+    )
+    assert result["status"] == "blocked_invalid_market_data"
+    assert any("stale_or_future_candle_capture" in item for item in result["blocking_reasons"])
