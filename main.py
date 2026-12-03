@@ -30,6 +30,7 @@ AGENT_ROLES=["executive","market_intelligence","quantitative_research","market_r
 class Runtime:
     def __init__(self):
         self.running=False; self.started_at=None; self.cycles_completed=0; self.last_error=None
+        self.kill_switch_active=False
 runtime=Runtime()
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -114,6 +115,8 @@ async def get_agent(agent_id:int):
     return {"agent_id":agent_id,"strategy":AGENT_ROLES[agent_id],"active":False,"state":"on_demand_research_only","orders_submitted":0}
 @app.post("/start")
 async def start_system():
+    if runtime.kill_switch_active:
+        raise HTTPException(status_code=423,detail="Emergency kill switch is active; authenticated reset is required")
     runtime.running=True; runtime.started_at=runtime.started_at or _now()
     return {"status":"research_runtime_enabled","mode":"paper","agents_started":False,"live_trading_enabled":False}
 @app.post("/stop")
@@ -122,9 +125,18 @@ async def stop_system():
     return {"status":"stopped"}
 @app.post("/kill")
 async def emergency_stop(x_admin_token:str|None=Header(default=None)):
-    _require_admin(x_admin_token); runtime.running=False
+    _require_admin(x_admin_token); runtime.running=False; runtime.kill_switch_active=True
+    supervisor.pause("emergency_kill_switch")
     logger.critical("Emergency stop activated")
     return {"status":"emergency_stop","live_trading_enabled":False}
+@app.post("/kill/reset")
+async def reset_emergency_stop(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    runtime.kill_switch_active=False
+    supervisor.resume("authenticated_kill_switch_reset")
+    append_event("kill_switch.reset",{"actor":"authenticated_operator","live_execution_enabled":False},"kill-switch")
+    return {"kill_switch_active":False,"live_execution_enabled":False,"note":"Research mode only; this does not enable broker execution"}
+
 @app.post("/risk/position-size")
 async def risk_position_size(request:RiskRequest):
     try: return asdict(size_position(**request.model_dump()))
@@ -383,13 +395,31 @@ class OrchestrationRequest(BaseModel):
     count:int=Field(default=300,ge=30,le=1000)
     risk_fraction:float=Field(default=.01,gt=0,le=.01)
     current_drawdown:float=Field(default=0,ge=0,lt=1)
+    daily_drawdown:float=Field(ge=0,lt=1)
+    weekly_drawdown:float=Field(ge=0,lt=1)
+    open_risk_fraction:float=Field(ge=0,lt=1)
 
 @app.post("/orchestration/cycle")
 async def orchestration_cycle(request:OrchestrationRequest):
     try:
         candles=await market_data_service.get_historical_data(request.symbol,request.granularity,request.count)
         quality=assess_candle_freshness(candles,request.granularity)
-        return await supervisor.run_cycle({"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],"source":"OANDA","market_data_fresh":quality["fresh"],"market_data_quality":quality,"read_only":True},closes=[bar["close"] for bar in candles],risk_fraction=request.risk_fraction,current_drawdown=request.current_drawdown)
+        quote=await market_data_service.get_real_time_data(request.symbol)
+        pip_size=.01 if request.symbol.upper().endswith("JPY") else .0001
+        spread_pips=quote["spread"]/pip_size
+        feed_fresh=quality["fresh"] and quote.get("is_fresh") is True
+        risk_evidence={"daily_drawdown":request.daily_drawdown,"weekly_drawdown":request.weekly_drawdown,
+            "open_risk_fraction":request.open_risk_fraction,"spread_pips":spread_pips,
+            "kill_switch_active":runtime.kill_switch_active}
+        snapshot={"symbol":request.symbol.upper(),"timeframe":request.granularity,"candles":candles[-60:],
+            "source":"OANDA","market_data_fresh":feed_fresh,"market_data_quality":quality,
+            "quote_fresh":quote.get("is_fresh") is True,"spread_pips":spread_pips,"risk_evidence":risk_evidence,
+            "read_only":True}
+        return await supervisor.run_cycle(snapshot,closes=[bar["close"] for bar in candles],
+            risk_fraction=request.risk_fraction,current_drawdown=request.current_drawdown,
+            risk_evidence=risk_evidence,risk_limits={"max_daily_drawdown":settings.MAX_DAILY_DRAWDOWN,
+            "max_weekly_drawdown":settings.MAX_WEEKLY_DRAWDOWN,"max_open_risk":settings.MAX_OPEN_RISK,
+            "max_spread_pips":settings.MAX_SPREAD_PIPS})
     except MarketDataUnavailable as exc: raise HTTPException(status_code=503,detail=str(exc))
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
     except Exception:
