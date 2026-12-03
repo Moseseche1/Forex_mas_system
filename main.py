@@ -14,6 +14,7 @@ from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from services.mt5_portfolio import portfolio_provider, MT5Unavailable
+portfolio_provider.db_path=settings.OLYMPUS_PORTFOLIO_DB
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
 from core.safety_gates import evaluate_safety_gates

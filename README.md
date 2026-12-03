@@ -54,9 +54,18 @@ pytest -q
 - `POST /safety/release-evaluation` — fail-closed evaluation of future autonomous-release evidence; never enables live execution
 - `POST /operator/analyze` — read-only OANDA candle analysis with deterministic specialists and optional model consensus
 - `GET /market/status`, `/market/quote/{symbol}`, `/market/candles/{symbol}` — optional OANDA read-only data; returns 503 when unconfigured
+- `GET /portfolio/status`, `GET /portfolio/snapshot` — authenticated local MT5 read-only account intelligence; disabled by default
 - `POST /orchestration/cycle` — one supervised, read-only research cycle; no order execution
 - `POST /orchestration/pause`, `/orchestration/resume` — authenticated supervisor controls (`X-Admin-Token`)
 - `GET /audit/events`, `/audit/memory`, `/audit/verify` — durable audit and research memory; all require `X-Admin-Token`
+
+## Exness MT5 read-only portfolio intelligence
+
+The optional adapter runs on the Windows workstation beside the official MT5 desktop terminal. It attaches to the terminal's existing logged-in session and reads account summary, open positions and stop-loss-based position risk. It does not store broker passwords, log in to accounts, or expose order placement, modification, closure or deletion methods.
+
+Set `MT5_READ_ONLY_ENABLED=true` only on the local Windows workstation after installing the official MetaTrader5 Python package and signing in to the intended Exness demo account in MT5. Keep the API bound to localhost. `GET /portfolio/status` and `GET /portfolio/snapshot` require `X-Admin-Token`. Docker/Linux deployments do not provide the desktop terminal bridge.
+
+Equity observations are stored locally in `OLYMPUS_PORTFOLIO_DB`. The adapter reports drawdown only against Olympus-observed samples; it explicitly does not claim complete broker-side daily/weekly history. Positions without a valid protective stop, or whose stop risk cannot be calculated in account currency, make open-risk evidence incomplete. Portfolio evidence remains unverified and the supervisor risk gate stays blocked until continuous drawdown accounting, broker reconciliation and local terminal validation are completed. This is account intelligence only, not permission to trade.
 
 ## Optional AI providers
 
