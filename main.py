@@ -8,7 +8,7 @@ from dataclasses import asdict
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, model_validator
-from config.settings import settings
+from config.settings import settings, validate_runtime_config
 from core.risk import size_position
 from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
@@ -16,6 +16,9 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from integrations.model_router import route_analysis
 from core.safety_gates import evaluate_safety_gates
+from core.risk_controls import evaluate_risk_controls
+from core.replay import run_historical_replay
+from agents.registry import get_agent_registry
 from services.audit_store import append_event, recent_events, recall, verify_chain
 from orchestration.supervisor import supervisor
 
@@ -29,7 +32,10 @@ class Runtime:
 runtime=Runtime()
 @asynccontextmanager
 async def lifespan(app:FastAPI):
-    logger.info("Olympus FX ready in paper-only mode")
+    config_report = validate_runtime_config()
+    if not config_report["valid"]:
+        raise RuntimeError("Unsafe Olympus configuration: " + "; ".join(config_report["errors"]))
+    logger.info("Olympus FX ready in paper-only mode; config warnings=%s", config_report["warnings"])
     yield
     runtime.running=False
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
@@ -144,6 +150,90 @@ class AgentAnalysisRequest(BaseModel):
 async def analyze_agents(request:AgentAnalysisRequest):
     try: return analyze_market(**request.model_dump())
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
+
+@app.get("/agents/registry")
+async def agents_registry():
+    return get_agent_registry()
+
+class RiskEvaluationRequest(BaseModel):
+    risk_fraction:float=Field(gt=0,le=.01)
+    daily_drawdown:float=Field(ge=0,lt=1)
+    weekly_drawdown:float=Field(ge=0,lt=1)
+    open_risk_fraction:float=Field(ge=0,lt=1)
+    spread_pips:float=Field(ge=0)
+    market_feed_fresh:bool
+    kill_switch_active:bool
+
+@app.post("/risk/evaluate")
+async def risk_evaluate(request:RiskEvaluationRequest):
+    return evaluate_risk_controls(request.model_dump(),
+        max_daily_drawdown=settings.MAX_DAILY_DRAWDOWN,
+        max_weekly_drawdown=settings.MAX_WEEKLY_DRAWDOWN,
+        max_open_risk=settings.MAX_OPEN_RISK,
+        max_spread_pips=settings.MAX_SPREAD_PIPS)
+
+class ReplayBar(BaseModel):
+    timestamp:datetime
+    open:float=Field(gt=0); high:float=Field(gt=0); low:float=Field(gt=0); close:float=Field(gt=0)
+    @model_validator(mode="after")
+    def validate_ohlc(self):
+        if self.timestamp.tzinfo is None:
+            raise ValueError("Replay timestamps must include a timezone")
+        if self.high<max(self.open,self.close) or self.low>min(self.open,self.close) or self.high<self.low:
+            raise ValueError("Invalid OHLC range")
+        return self
+
+class ReplayRequest(BaseModel):
+    bars:list[ReplayBar]=Field(min_length=30,max_length=100000)
+    initial_equity:float=Field(default=1000,gt=0)
+    risk_fraction:float=Field(default=.01,gt=0,le=.01)
+    stop_distance:float=Field(default=.002,gt=0)
+    reward_risk:float=Field(default=2,gt=0)
+    tick_size:float=Field(default=.0001,gt=0)
+    tick_value_per_lot:float=Field(default=10,gt=0)
+    volume_min:float=Field(default=.01,gt=0)
+    volume_max:float=Field(default=100,gt=0)
+    volume_step:float=Field(default=.01,gt=0)
+    spread:float=Field(default=.0001,ge=0)
+    slippage:float=Field(default=.00002,ge=0)
+    commission_per_lot:float=Field(default=7,ge=0)
+
+@app.post("/replay")
+async def historical_replay(request:ReplayRequest):
+    try:
+        payload=request.model_dump()
+        bars=payload.pop("bars")
+        return run_historical_replay(bars,**payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc))
+
+@app.post("/jarvis/command")
+async def jarvis_command(request:dict[str,str]):
+    command=(request.get("command") or "").strip()
+    if not command or len(command)>200:
+        raise HTTPException(status_code=422,detail="Provide a command of 1–200 characters")
+    normalized=command.lower().strip()
+    if normalized in {"help","commands","what can you do"}:
+        return {"intent":"help","supported_commands":["status","help","analyze EURUSD M5"],"execution_authority":False}
+    if normalized in {"status","system status","olympus status"}:
+        return {"intent":"status","system":await status(),"execution_authority":False}
+    import re
+    match=re.fullmatch(r"(?:analyze|analyse)\\s+([a-zA-Z]{6})(?:\\s+(?:on\\s+)?(M1|M5|M15|M30|H1|H4|D))?",command,re.I)
+    if match:
+        result=await operator_analyze(OperatorAnalysisRequest(symbol=match.group(1).upper(),granularity=(match.group(2) or "M5").upper()))
+        return {"intent":"market_analysis","result":result,"execution_authority":False}
+    raise HTTPException(status_code=422,detail="Command not recognized. Try: status, help, or analyze EURUSD M5")
+
+@app.get("/command-center",response_class=HTMLResponse)
+async def command_center():
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Olympus Command Centre</title><style>
+body{font:16px system-ui;background:#09111f;color:#e8eef8;margin:0;padding:22px}main{max-width:1000px;margin:auto}header,section{background:#142238;border:1px solid #263b59;border-radius:14px;padding:18px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.metric{background:#0b1729;padding:14px;border-radius:10px}small,.muted{color:#aab9ce}button,input{font:inherit;padding:11px;border-radius:8px;border:1px solid #38506f;background:#0b1729;color:#fff}button{cursor:pointer;background:#234d70}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#07101d;padding:12px;border-radius:9px}</style></head><body><main><header><h1>OLYMPUS / COMMAND CENTRE</h1><p>SUPERVISED RESEARCH · PAPER MODE · LIVE EXECUTION DISABLED</p><button id="refresh">Refresh system</button> <a href="/operator">Jarvis market console</a></header>
+<section><h2>System health</h2><div class="grid"><div class="metric">API status <h3 id="health">Loading</h3></div><div class="metric">Supervisor <h3 id="paused">Loading</h3></div><div class="metric">Research cycles <h3 id="cycles">—</h3></div><div class="metric">Live orders <h3>0</h3></div></div></section>
+<section><h2>Agent registry</h2><pre id="agents">Loading…</pre></section><section><h2>Jarvis command</h2><p class="muted">Supported: status, help, analyze EURUSD M5</p><input id="command" placeholder="Enter a research command" style="width:min(70%,500px)"><button id="send">Run command</button><pre id="output">No command sent.</pre></section>
+<script>
+async function refresh(){try{const [s,h,a]=await Promise.all([fetch('/status').then(r=>r.json()),fetch('/health').then(r=>r.json()),fetch('/agents/registry').then(r=>r.json())]);document.getElementById('health').textContent=h.status;document.getElementById('paused').textContent=s.supervisor_paused?'PAUSED':'READY';document.getElementById('cycles').textContent=s.cycles_completed;document.getElementById('agents').textContent=JSON.stringify(a,null,2);}catch(e){document.getElementById('health').textContent='Unavailable';}}
+document.getElementById('refresh').onclick=refresh;document.getElementById('send').onclick=async()=>{const command=document.getElementById('command').value;const out=document.getElementById('output');out.textContent='Working…';try{const r=await fetch('/jarvis/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command})});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Command failed');out.textContent=JSON.stringify(d,null,2);}catch(e){out.textContent=String(e);}};refresh();
+</script></main></body></html>"""
 
 @app.get("/market/status")
 async def market_status():
@@ -309,10 +399,16 @@ async def orchestration_resume(x_admin_token:str|None=Header(default=None)):
     return supervisor.resume("authenticated_operator_resume")
 
 @app.get("/audit/events")
-async def audit_events(limit:int=50,trace_id:str|None=None): return {"events":recent_events(limit,trace_id)}
+async def audit_events(limit:int=50,trace_id:str|None=None,x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    return {"events":recent_events(limit,trace_id)}
 
 @app.get("/audit/memory")
-async def audit_memory(subject:str|None=None,limit:int=50): return {"memories":recall(subject,limit)}
+async def audit_memory(subject:str|None=None,limit:int=50,x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    return {"memories":recall(subject,limit)}
 
 @app.get("/audit/verify")
-async def audit_verify(): return verify_chain()
+async def audit_verify(x_admin_token:str|None=Header(default=None)):
+    _require_admin(x_admin_token)
+    return verify_chain()
