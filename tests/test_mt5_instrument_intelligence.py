@@ -63,7 +63,8 @@ class FakeMT5:
 def test_discovers_only_fx_symbols_and_reads_contract_metadata():
     fx = fx_symbol("EURUSD")
     index = fx_symbol("US30", currency_base="", currency_profit="")
-    fake = FakeMT5([fx, index])
+    gold = fx_symbol("XAUUSD", currency_base="XAU", currency_profit="USD")
+    fake = FakeMT5([fx, index, gold])
     result = MT5InstrumentIntelligence(fake).discover_fx()
     assert result["symbol_count"] == 1
     instrument = result["instruments"][0]
@@ -106,9 +107,10 @@ def test_generic_tick_value_fallback_is_explicitly_tagged():
         FakeMT5([fx_symbol(trade_tick_value_loss=0, trade_tick_value=0.8)])
     ).discover_fx()
     instrument = result["instruments"][0]
-    assert instrument["research_eligible"] is True
+    assert instrument["research_eligible"] is False
     assert instrument["trade_tick_value_loss"] == pytest.approx(0.8)
     assert instrument["tick_value_source"] == "generic_fallback"
+    assert "loss_side_tick_value_unavailable_generic_fallback_only" in instrument["validation_errors"]
 
 
 def test_missing_quote_blocks_instrument():
