@@ -124,6 +124,10 @@ class MT5InstrumentIntelligence:
             reasons.append("symbol_not_tradable")
 
         tick = mt5.symbol_info_tick(name) if name else None
+        # Compare against a clock sample taken after the terminal quote read;
+        # otherwise a newly returned millisecond timestamp can look "future"
+        # relative to the earlier catalogue-capture timestamp.
+        quote_check_time = datetime.now(timezone.utc)
         bid = _number(getattr(tick, "bid", None)) if tick is not None else None
         ask = _number(getattr(tick, "ask", None)) if tick is not None else None
         tick_time = getattr(tick, "time_msc", None) if tick is not None else None
@@ -141,7 +145,7 @@ class MT5InstrumentIntelligence:
                 reasons.append("missing_quote_timestamp")
             else:
                 quote_dt = datetime.fromtimestamp(float(tick_time) / 1000, tz=timezone.utc)
-                quote_age = (now - quote_dt).total_seconds()
+                quote_age = (quote_check_time - quote_dt).total_seconds()
                 if quote_age < 0 or quote_age > self.max_quote_age_seconds:
                     reasons.append("stale_or_future_quote")
             spread_price = ask - bid
