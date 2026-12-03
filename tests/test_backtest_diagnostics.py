@@ -5,7 +5,7 @@ from core.backtest import run_backtest
 def sample():
     return [
         {"open":1.1000,"high":1.1005,"low":1.0995,"close":1.1000},
-        {"open":1.1000,"high":1.1010,"low":1.0990,"close":1.1002},
+        {"open":1.1000,"high":1.1010,"low":1.0995,"close":1.1002},
         {"open":1.1002,"high":1.1040,"low":1.1000,"close":1.1030},
         {"open":1.1030,"high":1.1040,"low":1.1020,"close":1.1030},
     ]
