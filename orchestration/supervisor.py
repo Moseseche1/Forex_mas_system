@@ -28,10 +28,33 @@ class OlympusSupervisor:
             if self.paused:
                 append_event("cycle.rejected",{"reason":"supervisor_paused_before_cycle"},trace_id)
                 return {"status":"paused","decision":"no_trade","trace_id":trace_id,"live_orders_sent":False}
+            quality = snapshot.get("market_data_quality")
+            rejection_reason = None
             if snapshot.get("market_data_fresh") is not True:
-                append_event("cycle.rejected",{"reason":"market_data_stale_or_unverified"},trace_id)
-                return {"status":"rejected","decision":"no_trade","reason":"market_data_stale_or_unverified",
-                    "trace_id":trace_id,"mode":"research_only","live_orders_sent":False}
+                rejection_reason = "market_data_stale_or_unverified"
+            elif snapshot.get("quote_fresh") is False:
+                rejection_reason = "quote_stale_or_unverified"
+            elif isinstance(quality, dict) and quality.get("fresh") is not True:
+                rejection_reason = "candle_freshness_gate_failed"
+            elif snapshot.get("history_fresh") is False:
+                rejection_reason = "historical_market_data_stale"
+            if rejection_reason:
+                append_event("cycle.rejected",{"reason":rejection_reason,
+                    "quote_status":snapshot.get("quote_status"),
+                    "quote_age_seconds":snapshot.get("quote_age_seconds"),
+                    "market_data_quality":quality},trace_id)
+                return {"status":"rejected","decision":"no_trade","reason":rejection_reason,
+                    "trace_id":trace_id,"mode":"research_only","live_execution_enabled":False,
+                    "live_orders_sent":False}
+            market_risk = snapshot.get("market_risk_diagnostics")
+            if isinstance(market_risk, dict) and market_risk.get("status") != "complete_diagnostic_only":
+                reasons = market_risk.get("blocking_reasons") or ["portfolio_market_risk_diagnostics_incomplete"]
+                append_event("cycle.rejected",{"reason":"portfolio_market_risk_incomplete",
+                    "blocking_reasons":reasons},trace_id)
+                return {"status":"blocked","decision":"no_trade",
+                    "reason":"portfolio_market_risk_incomplete","blocking_reasons":reasons,
+                    "trace_id":trace_id,"mode":"research_only","live_execution_enabled":False,
+                    "live_orders_sent":False}
             evidence=dict(risk_evidence or {})
             evidence["risk_fraction"]=risk_fraction
             evidence["market_feed_fresh"]=snapshot.get("market_data_fresh") is True

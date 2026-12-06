@@ -43,3 +43,10 @@ HHI is descriptive only. No universal risk threshold is imposed here. The diagno
 Call `PortfolioIntelligence.analyze_with_market_risk(snapshot, instruments, quotes, candles_by_symbol, timeframe=...)` to assemble native exposure, gross currency concentration, statistical return correlation, and synchronized historical stress results in one response.
 
 The method preserves each component's own status and blocked reasons. Correlation and stress use only exact held-position symbols and completed local MT5 candles. Missing inputs produce partial/blocked diagnostics rather than an assumed zero risk. A complete diagnostic bundle is still not approval to trade; portfolio provenance remains an independent gate and all execution flags remain disabled.
+
+## Market-data freshness and supervisor gates — Phase 11
+The local MT5 quote adapter reports an explicit quote status (fresh, stale, or future timestamp), the configured age limit, and a machine-readable freshness reason. A connected terminal is not proof that its latest tick is current. Future-dated ticks are rejected; stale ticks remain observable for diagnostics but are never research-eligible.
+
+Completed-candle responses include the newest candle timestamp, its age, and a timeframe-specific history-freshness result. Historical bars can remain available while the market is closed; their presence does not imply a current market. The adapter does not guess whether the broker's market session is open.
+
+The supervisor independently rejects stale or unverified quotes and stale candle-quality evidence before specialist or model calls. If unified portfolio market-risk diagnostics are supplied, anything other than complete diagnostic-only status blocks the research cycle. A complete diagnostic bundle still does not grant trade approval. All paths remain research-only, and no order execution adapter is introduced.
