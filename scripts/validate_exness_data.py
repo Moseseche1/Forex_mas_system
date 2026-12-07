@@ -12,6 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+# Direct script execution puts scripts/ rather than the repository root on
+# sys.path. Add the project root so services.* imports work from any cwd.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from services.mt5_instrument_intelligence import (
     InstrumentIntelligenceUnavailable,
     MT5InstrumentIntelligence,
