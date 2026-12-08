@@ -52,7 +52,8 @@ class OlympusSupervisor:
                 required = ("native_currency_exposure", "gross_currency_concentration",
                             "statistical_correlation", "historical_stress")
                 missing = [name for name in required if not isinstance(components, dict) or components.get(name) is not True]
-                complete = (market_risk_diagnostics.get("status") == "complete_diagnostic_only"
+                complete = (isinstance(market_risk_diagnostics, dict)
+                            and market_risk_diagnostics.get("status") == "complete_diagnostic_only"
                             and not missing)
                 market_review = {
                     "status": "complete_diagnostic_only" if complete else "hold_for_review",
@@ -81,6 +82,8 @@ class OlympusSupervisor:
                 append_event("specialists.completed",{"decision":deterministic["decision"],
                     "confidence":deterministic["confidence"],"agents":deterministic["agents"]},trace_id)
                 bounded={**snapshot,"deterministic_research":deterministic,"trace_id":trace_id}
+                if market_risk_diagnostics is not None:
+                    bounded["portfolio_market_risk_diagnostics"] = market_risk_diagnostics
                 models=await model_router(bounded)
                 decision=models.get("decision","no_trade")
                 if deterministic["decision"]=="no_trade" or decision not in {"long","short"}:
@@ -92,6 +95,7 @@ class OlympusSupervisor:
                 result={"status":"completed","trace_id":trace_id,"decision":final,
                     "deterministic_research":deterministic,"model_consensus":models,
                     "risk_evaluation":risk_result,"market_risk_review":market_review,
+                    "portfolio_market_risk_diagnostics":market_risk_diagnostics,
                     "mode":"research_only","orders_submitted":0,"live_execution_enabled":False,"live_orders_sent":False}
                 append_event("cycle.completed",{"decision":final,"model_status":models.get("status"),
                     "live_orders_sent":False},trace_id)
