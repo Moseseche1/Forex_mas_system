@@ -61,3 +61,78 @@ def test_supervisor_blocks_cycle_when_portfolio_limits_are_breached(tmp_path,mon
         max_bar_volatility=1))
     assert result["status"]=="blocked"
     assert "daily_drawdown" in result["risk_evaluation"]["checks_failed"]
+
+
+def complete_market_risk():
+    return {
+        "status": "complete_diagnostic_only",
+        "components": {
+            "native_currency_exposure": True,
+            "gross_currency_concentration": True,
+            "statistical_correlation": True,
+            "historical_stress": True,
+        },
+    }
+
+
+def test_incomplete_market_risk_holds_before_model_call(tmp_path, monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store, "DB_PATH", str(tmp_path / "audit.sqlite"))
+    called = []
+    async def model_router(_):
+        called.append(True)
+        return {"decision": "long", "status": "research_consensus"}
+    diagnostics = complete_market_risk()
+    diagnostics["components"]["historical_stress"] = False
+    result = asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol": "EURUSD", "market_data_fresh": True},
+        closes=[1.1 + i * .0001 for i in range(40)],
+        risk_evidence=safe_risk_evidence(), max_bar_volatility=1,
+        market_risk_diagnostics=diagnostics, model_router=model_router,
+    ))
+    assert result["status"] == "hold_for_review"
+    assert result["decision"] == "no_trade"
+    assert result["market_risk_review"]["missing_or_incomplete_components"] == ["historical_stress"]
+    assert called == []
+    assert result["live_execution_enabled"] is False
+    assert result["orders_submitted"] == 0
+
+
+def test_complete_market_risk_still_requires_existing_gates_and_consensus(tmp_path, monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store, "DB_PATH", str(tmp_path / "audit.sqlite"))
+    calls = []
+    async def model_router(_):
+        calls.append(True)
+        return {"decision": "short", "status": "research_consensus"}
+    result = asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol": "EURUSD", "market_data_fresh": True},
+        closes=[1.1 + i * .0001 for i in range(40)],
+        risk_evidence=safe_risk_evidence(), max_bar_volatility=1,
+        market_risk_diagnostics=complete_market_risk(), model_router=model_router,
+    ))
+    assert result["decision"] == "no_trade"
+    assert result["market_risk_review"]["status"] == "complete_diagnostic_only"
+    assert result["market_risk_review"]["review_required"] is True
+    assert result["live_execution_enabled"] is False
+    assert result["orders_submitted"] == 0
+    assert calls == [True]
+
+
+def test_hard_risk_gate_overrides_complete_market_diagnostics(tmp_path, monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store, "DB_PATH", str(tmp_path / "audit.sqlite"))
+    called = []
+    async def model_router(_):
+        called.append(True)
+        return {"decision": "long", "status": "research_consensus"}
+    result = asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol": "EURUSD", "market_data_fresh": True},
+        closes=[1.1 + i * .0001 for i in range(40)],
+        risk_evidence=safe_risk_evidence(daily_drawdown=.04),
+        max_bar_volatility=1, market_risk_diagnostics=complete_market_risk(),
+        model_router=model_router,
+    ))
+    assert result["status"] == "blocked"
+    assert "daily_drawdown" in result["risk_evaluation"]["checks_failed"]
+    assert called == []
