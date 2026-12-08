@@ -19,6 +19,7 @@ class OlympusSupervisor:
                         max_bar_volatility: float=.01,
                         risk_evidence: dict[str,Any]|None=None,
                         risk_limits: dict[str,float]|None=None,
+                        market_risk_diagnostics: dict[str,Any]|None=None,
                         model_router: Callable[[dict],Awaitable[dict]]=route_analysis) -> dict:
         trace_id=str(uuid.uuid4())
         if self.paused:
@@ -43,7 +44,33 @@ class OlympusSupervisor:
             if risk_result["status"]!="eligible_for_research_review":
                 return {"status":"blocked","decision":"no_trade","reason":"risk_gate_blocked",
                     "risk_evaluation":risk_result,"trace_id":trace_id,"mode":"research_only",
-                    "live_execution_enabled":False,"live_orders_sent":False}
+                    "live_execution_enabled":False,"live_orders_sent":False,
+                    "orders_submitted":0}
+            market_review = None
+            if market_risk_diagnostics is not None:
+                components = market_risk_diagnostics.get("components") if isinstance(market_risk_diagnostics, dict) else None
+                required = ("native_currency_exposure", "gross_currency_concentration",
+                            "statistical_correlation", "historical_stress")
+                missing = [name for name in required if not isinstance(components, dict) or components.get(name) is not True]
+                complete = (market_risk_diagnostics.get("status") == "complete_diagnostic_only"
+                            and not missing)
+                market_review = {
+                    "status": "complete_diagnostic_only" if complete else "hold_for_review",
+                    "missing_or_incomplete_components": missing,
+                    "review_required": True,
+                    "note": "Diagnostics are advisory. Completion is not trade approval; no universal correlation or stress threshold is inferred.",
+                    "approval_ready": False,
+                    "live_execution_enabled": False,
+                    "orders_submitted": 0,
+                }
+                if not complete:
+                    append_event("market_risk.review_required", market_review, trace_id)
+                    return {"status":"hold_for_review","decision":"no_trade",
+                        "reason":"portfolio_market_risk_diagnostics_incomplete",
+                        "risk_evaluation":risk_result,"market_risk_review":market_review,
+                        "trace_id":trace_id,"mode":"research_only",
+                        "live_execution_enabled":False,"live_orders_sent":False,
+                        "orders_submitted":0}
             started=datetime.now(timezone.utc).isoformat()
             append_event("cycle.started",{"started_at":started,"symbol":snapshot.get("symbol"),
                 "timeframe":snapshot.get("timeframe"),"mode":"research_only"},trace_id)
@@ -64,8 +91,8 @@ class OlympusSupervisor:
                     final=decision
                 result={"status":"completed","trace_id":trace_id,"decision":final,
                     "deterministic_research":deterministic,"model_consensus":models,
-                    "risk_evaluation":risk_result,
-                    "mode":"research_only","live_execution_enabled":False,"live_orders_sent":False}
+                    "risk_evaluation":risk_result,"market_risk_review":market_review,
+                    "mode":"research_only","orders_submitted":0,"live_execution_enabled":False,"live_orders_sent":False}
                 append_event("cycle.completed",{"decision":final,"model_status":models.get("status"),
                     "live_orders_sent":False},trace_id)
                 remember("research_cycle",str(snapshot.get("symbol","unknown")),{
