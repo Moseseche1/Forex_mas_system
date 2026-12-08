@@ -136,3 +136,37 @@ def test_hard_risk_gate_overrides_complete_market_diagnostics(tmp_path, monkeypa
     assert result["status"] == "blocked"
     assert "daily_drawdown" in result["risk_evaluation"]["checks_failed"]
     assert called == []
+
+
+
+def test_complete_diagnostics_are_forwarded_to_model_context(tmp_path, monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store, "DB_PATH", str(tmp_path / "audit.sqlite"))
+    seen = []
+    diagnostics = complete_market_risk()
+    diagnostics["correlation_summary"] = {"EURUSDm|GBPUSDm": 0.82}
+    async def model_router(context):
+        seen.append(context.get("portfolio_market_risk_diagnostics"))
+        return {"decision": "short", "status": "research_consensus"}
+    result = asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol": "EURUSD", "market_data_fresh": True},
+        closes=[1.1 + i * .0001 for i in range(40)],
+        risk_evidence=safe_risk_evidence(), max_bar_volatility=1,
+        market_risk_diagnostics=diagnostics, model_router=model_router,
+    ))
+    assert seen == [diagnostics]
+    assert result["portfolio_market_risk_diagnostics"] == diagnostics
+
+
+def test_malformed_market_risk_payload_fails_closed(tmp_path, monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store, "DB_PATH", str(tmp_path / "audit.sqlite"))
+    result = asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol": "EURUSD", "market_data_fresh": True},
+        closes=[1.1 + i * .0001 for i in range(40)],
+        risk_evidence=safe_risk_evidence(), max_bar_volatility=1,
+        market_risk_diagnostics=["not", "an", "object"],
+    ))
+    assert result["status"] == "hold_for_review"
+    assert result["decision"] == "no_trade"
+    assert result["market_risk_review"]["status"] == "hold_for_review"
