@@ -67,3 +67,42 @@ def test_unavailable_package_is_not_silently_replaced(tmp_path, monkeypatch):
         assert False, "Expected MT5Unavailable"
     except MT5Unavailable as exc:
         assert "Windows" in str(exc)
+
+
+def test_period_coverage_requires_full_period_and_bounded_sampling_gaps():
+    from datetime import datetime, timedelta, timezone
+
+    start = datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+    stamps = [(start + timedelta(seconds=60 * i)).isoformat() for i in range(3)]
+    complete = MT5PortfolioProvider._period_coverage(
+        stamps, start, start + timedelta(seconds=120)
+    )
+    assert complete["complete_observed_coverage"] is True
+    assert complete["sample_count"] == 3
+    assert complete["max_observation_gap_seconds"] == 60.0
+
+    gap = MT5PortfolioProvider._period_coverage(
+        [stamps[0], (start + timedelta(seconds=180)).isoformat()],
+        start, start + timedelta(seconds=180)
+    )
+    assert gap["complete_observed_coverage"] is False
+    assert gap["max_observation_gap_seconds"] == 180.0
+
+    late_start = MT5PortfolioProvider._period_coverage(
+        stamps[1:], start, start + timedelta(seconds=120)
+    )
+    assert late_start["complete_observed_coverage"] is False
+
+
+def test_equity_history_exposes_daily_and_weekly_coverage_without_claiming_broker_history(tmp_path):
+    from datetime import datetime, timezone
+
+    provider = MT5PortfolioProvider(FakeMT5(), str(tmp_path / "portfolio.sqlite3"))
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    history = provider._record_equity("account-hash", 990.0, now)
+
+    assert history["daily_observation_coverage"]["complete_observed_coverage"] is False
+    assert history["weekly_observation_coverage"]["complete_observed_coverage"] is False
+    assert history["history_scope"] == "olympus_observed_samples_only"
+    assert history["complete_broker_period_history"] is False
+    assert history["portfolio_evidence_verified"] is False
