@@ -94,8 +94,21 @@ class MT5PortfolioProvider:
             first_week = row[1] if row else None
             db.execute("INSERT INTO equity_observations(account_key,observed_at,utc_day,utc_week,equity) VALUES(?,?,?,?,?)",
                        (account_key, now.isoformat(), day, week, equity))
-        # Peaks are based only on observations made by Olympus; they are not a
-        # complete broker-side daily/weekly drawdown history.
+        # Coverage is only complete when the monitor has observed the full UTC
+        # period and no sampling gap exceeded the configured tolerance. It is
+        # never represented as broker-side historical equity.
+        day_start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        iso_year, iso_week = int(week[:4]), int(week[-2:])
+        week_start = datetime.fromisocalendar(iso_year, iso_week, 1).replace(tzinfo=timezone.utc)
+        with sqlite3.connect(str(path), timeout=10) as db:
+            daily_rows = db.execute(
+                "SELECT observed_at FROM equity_observations WHERE account_key=? AND utc_day=? ORDER BY observed_at",
+                (account_key, day)).fetchall()
+            weekly_rows = db.execute(
+                "SELECT observed_at FROM equity_observations WHERE account_key=? AND utc_week=? ORDER BY observed_at",
+                (account_key, week)).fetchall()
+        daily_coverage = self._period_coverage([row[0] for row in daily_rows], day_start, now)
+        weekly_coverage = self._period_coverage([row[0] for row in weekly_rows], week_start, now)
         return {
             "observed_daily_peak_equity": daily_peak,
             "observed_weekly_peak_equity": weekly_peak,
@@ -103,6 +116,44 @@ class MT5PortfolioProvider:
             "weekly_drawdown_since_first_observation": max(0.0, (weekly_peak-equity)/weekly_peak) if weekly_peak else None,
             "history_scope": "olympus_observed_samples_only",
             "complete_broker_period_history": False,
+            "daily_observation_coverage": daily_coverage,
+            "weekly_observation_coverage": weekly_coverage,
+            "portfolio_evidence_verified": False,
+        }
+
+    @staticmethod
+    def _period_coverage(observed_at: list[str], period_start: datetime, now: datetime,
+                         *, max_gap_seconds: float = 90.0) -> dict:
+        """Assess whether Olympus sampled the full UTC period without long gaps.
+
+        This is observed-process coverage, not broker-side historical equity.
+        """
+        parsed = []
+        for value in observed_at:
+            try:
+                stamp = datetime.fromisoformat(value)
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                parsed.append(stamp.astimezone(timezone.utc))
+            except (TypeError, ValueError):
+                continue
+        parsed = sorted(set(parsed))
+        gaps = [(right-left).total_seconds() for left, right in zip(parsed, parsed[1:])]
+        max_gap = max(gaps, default=0.0)
+        first = parsed[0] if parsed else None
+        last = parsed[-1] if parsed else None
+        starts_on_time = first is not None and (first-period_start).total_seconds() <= max_gap_seconds
+        current_through = last is not None and (now-last).total_seconds() <= max_gap_seconds
+        no_monitoring_gaps = bool(parsed) and max_gap <= max_gap_seconds
+        complete = starts_on_time and current_through and no_monitoring_gaps
+        return {
+            "complete_observed_coverage": complete,
+            "sample_count": len(parsed),
+            "first_observation": first.isoformat() if first else None,
+            "last_observation": last.isoformat() if last else None,
+            "max_observation_gap_seconds": max_gap if parsed else None,
+            "max_allowed_gap_seconds": max_gap_seconds,
+            "history_scope": "olympus_observed_samples_only",
         }
 
     def snapshot(self) -> dict:
