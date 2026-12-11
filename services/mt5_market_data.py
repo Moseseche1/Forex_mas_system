@@ -83,20 +83,29 @@ class MT5MarketDataProvider:
             if info is None or tick is None:
                 raise MT5MarketDataUnavailable(f"Quote or symbol metadata unavailable for {exact_symbol}")
             bid, ask = _finite(getattr(tick, "bid", None)), _finite(getattr(tick, "ask", None))
-            stamp_ms = getattr(tick, "time_msc", None)
-            if not stamp_ms:
+            stamp_ms = _finite(getattr(tick, "time_msc", None))
+            if stamp_ms is None or stamp_ms <= 0:
                 stamp = _finite(getattr(tick, "time", None))
-                stamp_ms = stamp * 1000 if stamp else None
-            if bid is None or ask is None or bid <= 0 or ask < bid or not stamp_ms:
+                stamp_ms = stamp * 1000 if stamp is not None and stamp > 0 else None
+            if bid is None or ask is None or bid <= 0 or ask < bid or stamp_ms is None:
                 raise MT5MarketDataUnavailable("MT5 returned an invalid or incomplete quote")
-            quote_time = datetime.fromtimestamp(float(stamp_ms) / 1000, tz=timezone.utc)
+            try:
+                quote_time = datetime.fromtimestamp(stamp_ms / 1000, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError) as exc:
+                raise MT5MarketDataUnavailable("MT5 returned an unrepresentable quote timestamp") from exc
             age = (retrieved - quote_time).total_seconds()
             fresh = 0 <= age <= self.max_quote_age_seconds
+            quote_status = "fresh" if fresh else "future_timestamp" if age < 0 else "stale"
             return {
                 "symbol": exact_symbol, "bid": bid, "ask": ask,
                 "mid": (bid + ask) / 2, "spread_price": ask - bid,
                 "timestamp": quote_time.isoformat(), "retrieved_at": retrieved.isoformat(),
                 "quote_age_seconds": round(age, 3), "is_fresh": fresh,
+                "quote_status": quote_status,
+                "freshness_reason": "within_configured_age_limit" if fresh else
+                    "quote_timestamp_is_in_the_future" if age < 0 else
+                    "quote_exceeds_configured_age_limit",
+                "max_quote_age_seconds": self.max_quote_age_seconds,
                 "research_eligible": fresh, "source": "metatrader5_local_terminal",
                 "broker_company": str(getattr(terminal, "company", "") or ""),
                 "broker_server": str(getattr(terminal, "name", "") or ""),
@@ -161,17 +170,31 @@ class MT5MarketDataProvider:
                 errors.append("duplicate_candle_timestamps")
             ordered = sorted(set(timestamps))
             gaps = sum(1 for left, right in zip(ordered, ordered[1:]) if right - left > seconds * 1.5)
+            captured_at = datetime.now(timezone.utc)
+            latest_timestamp = max(ordered) if ordered else None
+            latest_age = (captured_at - datetime.fromtimestamp(latest_timestamp, tz=timezone.utc)).total_seconds() if latest_timestamp else None
+            freshness_limits = {"M1": 180, "M5": 900, "M15": 2700, "M30": 5400,
+                                "H1": 10800, "H4": 43200, "D1": 259200}
+            max_history_age = freshness_limits[timeframe]
+            history_fresh = latest_age is not None and 0 <= latest_age <= max_history_age
             return {
                 "symbol": exact_symbol, "timeframe": timeframe,
                 "interval_seconds": seconds, "requested_count": count,
                 "returned_count": len(bars), "bars": bars,
                 "gap_count": gaps, "validation_errors": sorted(set(errors)),
+                "latest_candle_timestamp": datetime.fromtimestamp(latest_timestamp, tz=timezone.utc).isoformat() if latest_timestamp else None,
+                "latest_candle_age_seconds": round(latest_age, 3) if latest_age is not None else None,
+                "max_history_age_seconds": max_history_age,
+                "history_fresh": history_fresh,
+                "history_freshness_reason": "within_configured_age_limit" if history_fresh else
+                    "future_candle_timestamp" if latest_age is not None and latest_age < 0 else
+                    "latest_completed_candle_is_stale_or_missing",
                 "data_quality": "valid_with_time_gaps" if gaps and not errors else
                     "valid" if not errors else "degraded",
                 "source": "metatrader5_local_terminal",
                 "broker_company": str(getattr(terminal, "company", "") or ""),
                 "broker_server": str(getattr(terminal, "name", "") or ""),
-                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "captured_at": captured_at.isoformat(),
                 "closed_candles_only": True, "read_only": True,
                 "live_execution_enabled": False, "orders_submitted": 0,
             }

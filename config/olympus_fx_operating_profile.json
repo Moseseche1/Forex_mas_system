@@ -1,0 +1,75 @@
+{
+  "profile_name": "olympus_fx_hybrid_major_pairs",
+  "profile_version": 1,
+  "trading_style": "hybrid",
+  "market_scope": "major_forex_pairs_only",
+  "canonical_symbols": [
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "USDCHF",
+    "USDCAD",
+    "AUDUSD",
+    "NZDUSD"
+  ],
+  "broker": {
+    "name": "Exness",
+    "platform": "MetaTrader 5",
+    "symbol_mapping": {},
+    "symbol_mapping_policy": "exact_match_only",
+    "suffix_inference_allowed": false
+  },
+  "timeframes": {
+    "regime": "H4",
+    "directional_bias": "H1",
+    "setup": "M15",
+    "entry_confirmation": "M5"
+  },
+  "strategy_router": {
+    "mode": "deterministic_regime_gated_hybrid",
+    "candidate_strategies": [
+      "trend_continuation",
+      "range_mean_reversion",
+      "confirmed_volatility_breakout"
+    ],
+    "fallback": "no_trade",
+    "require_closed_candles": true,
+    "require_out_of_sample_validation": true,
+    "ai_role": "advisory_only",
+    "ai_can_select_or_override_live_orders": false
+  },
+  "risk_policy": {
+    "reference_equity_usd": 100,
+    "per_trade_risk_ceiling_fraction": 0.01,
+    "position_size_basis": "stop_loss_and_broker_tick_economics",
+    "round_volume_down": true,
+    "reject_if_minimum_volume_exceeds_budget": true,
+    "portfolio_risk_gate_required": true,
+    "correlation_gate_required": true,
+    "daily_loss_gate_required": true,
+    "drawdown_gate_required": true,
+    "kill_switch_required": true,
+    "inherit_stricter_existing_limits": true,
+    "agent_risk_policy_mutation_allowed": false
+  },
+  "execution": {
+    "roadmap_choice": "live_later",
+    "current_mode": "research_and_paper_only",
+    "market_data_mode": "read_only",
+    "paper_ledger_enabled": true,
+    "demo_order_submission_enabled": false,
+    "live_order_submission_enabled": false,
+    "live_execution_implemented": false,
+    "operator_approval_required_for_future_mode_changes": true
+  },
+  "operational_safety": {
+    "fail_closed_on_stale_or_incomplete_data": true,
+    "fail_closed_on_unknown_symbol_metadata": true,
+    "fail_closed_on_missing_stop_loss": true,
+    "fail_closed_on_incomplete_portfolio_diagnostics": true,
+    "idempotency_required_before_any_future_execution": true,
+    "broker_reconciliation_required_before_any_future_execution": true,
+    "credentials_in_repository_allowed": false,
+    "orders_submitted_expected": 0
+  }
+}

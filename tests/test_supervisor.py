@@ -170,3 +170,39 @@ def test_malformed_market_risk_payload_fails_closed(tmp_path, monkeypatch):
     assert result["status"] == "hold_for_review"
     assert result["decision"] == "no_trade"
     assert result["market_risk_review"]["status"] == "hold_for_review"
+
+def test_supervisor_rejects_stale_quote_even_when_terminal_feed_flag_is_true(tmp_path,monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store,"DB_PATH",str(tmp_path/"audit.sqlite"))
+    called=[]
+    async def model_router(_):
+        called.append(True)
+        return {"decision":"long","status":"research_consensus"}
+    result=asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol":"EURUSD","market_data_fresh":True,"quote_fresh":False,
+         "quote_status":"stale","quote_age_seconds":93501.7},
+        closes=[1.1+i*.0001 for i in range(40)],model_router=model_router,
+        risk_evidence=safe_risk_evidence(),max_bar_volatility=1))
+    assert result["status"]=="rejected"
+    assert result["reason"]=="quote_stale_or_unverified"
+    assert result["live_execution_enabled"] is False
+    assert called==[]
+
+
+def test_supervisor_blocks_incomplete_portfolio_market_risk_diagnostics(tmp_path,monkeypatch):
+    from services import audit_store
+    monkeypatch.setattr(audit_store,"DB_PATH",str(tmp_path/"audit.sqlite"))
+    called=[]
+    async def model_router(_):
+        called.append(True)
+        return {"decision":"long","status":"research_consensus"}
+    result=asyncio.run(OlympusSupervisor().run_cycle(
+        {"symbol":"EURUSD","market_data_fresh":True,
+         "market_risk_diagnostics":{"status":"partially_available_or_blocked",
+                                    "blocking_reasons":["stale_quote"]}},
+        closes=[1.1+i*.0001 for i in range(40)],model_router=model_router,
+        risk_evidence=safe_risk_evidence(),max_bar_volatility=1))
+    assert result["status"]=="blocked"
+    assert result["reason"]=="portfolio_market_risk_incomplete"
+    assert result["live_execution_enabled"] is False
+    assert called==[]

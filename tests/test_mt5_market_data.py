@@ -90,3 +90,28 @@ def test_unknown_symbol_fails_closed():
     with pytest.raises(MT5MarketDataUnavailable):
         MT5MarketDataProvider(fake).quote("EURUSDm")
     assert fake.closed
+
+def test_future_quote_timestamp_is_not_fresh_or_eligible():
+    future = SimpleNamespace(bid=1.1, ask=1.1001,
+        time_msc=int((datetime.now(timezone.utc).timestamp() + 120) * 1000))
+    result = MT5MarketDataProvider(FakeMT5(tick=future)).quote("EURUSDm")
+    assert result["is_fresh"] is False
+    assert result["research_eligible"] is False
+    assert result["quote_status"] == "future_timestamp"
+    assert result["freshness_reason"] == "quote_timestamp_is_in_the_future"
+
+
+def test_quote_reports_staleness_reason_and_limit():
+    stale = SimpleNamespace(bid=1.1, ask=1.1001, time_msc=1000)
+    result = MT5MarketDataProvider(FakeMT5(tick=stale), max_quote_age_seconds=10).quote("EURUSDm")
+    assert result["quote_status"] == "stale"
+    assert result["freshness_reason"] == "quote_exceeds_configured_age_limit"
+    assert result["max_quote_age_seconds"] == 10
+
+
+def test_candle_response_reports_latest_history_freshness():
+    now = int(datetime.now(timezone.utc).timestamp())
+    result = MT5MarketDataProvider(FakeMT5([bar(now - 300)])).candles("EURUSDm", "M5", 10)
+    assert result["history_fresh"] is True
+    assert result["latest_candle_timestamp"]
+    assert result["latest_candle_age_seconds"] >= 0
