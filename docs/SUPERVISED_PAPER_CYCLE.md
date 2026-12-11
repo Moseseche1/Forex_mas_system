@@ -49,3 +49,43 @@ retains `live_execution_enabled=false` and `orders_submitted=0`.
 Automated validation uses deterministic fake MT5, portfolio, and model
 providers. It cannot validate the local Exness terminal, broker sessions, or
 real quote availability. A local terminal check remains separate and read-only.
+
+
+## Continuous portfolio observation phase
+
+The read-only portfolio adapter now reports separate UTC daily and weekly
+observation-coverage diagnostics. Coverage is marked complete only when the
+first sample is within 90 seconds of the period boundary, the latest sample is
+within 90 seconds of the current observation time, and no adjacent samples are
+more than 90 seconds apart. A coverage result describes Olympus-collected
+samples only; it is not broker-side historical equity and does not, by itself,
+verify portfolio provenance.
+
+On the Windows workstation, with the intended MT5 terminal already connected,
+start the observer:
+
+```powershell
+python -m scripts.monitor_portfolio_evidence --interval-seconds 60
+```
+
+Use Ctrl+C to stop it. Each snapshot is persisted to the existing local
+`data/portfolio.sqlite3` database. The observer prints timestamps, coverage,
+position-risk completeness, and safety flags; it does not print account login,
+balance, or equity values. It does not submit or modify broker orders.
+
+For a one-sample connectivity check:
+
+```powershell
+python -m scripts.monitor_portfolio_evidence --once
+```
+
+For a bounded test run:
+
+```powershell
+python -m scripts.monitor_portfolio_evidence --interval-seconds 60 --max-samples 10
+```
+
+The portfolio remains unverified until the independent broker identity,
+position-risk, period-coverage, and reconciliation requirements are satisfied.
+The implementation deliberately keeps `portfolio_evidence_verified=false`,
+`live_execution_enabled=false`, and `orders_submitted=0`.
