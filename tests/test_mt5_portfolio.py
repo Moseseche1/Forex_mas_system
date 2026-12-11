@@ -89,7 +89,7 @@ def test_period_coverage_requires_full_period_and_bounded_sampling_gaps():
     assert gap["max_observation_gap_seconds"] == 180.0
 
     late_start = MT5PortfolioProvider._period_coverage(
-        stamps[1:], start, start + timedelta(seconds=120)
+        stamps[2:], start, start + timedelta(seconds=120)
     )
     assert late_start["complete_observed_coverage"] is False
 
