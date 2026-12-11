@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from dataclasses import asdict
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, model_validator
 from config.settings import settings, validate_runtime_config
@@ -25,6 +25,11 @@ from core.market_quality import assess_candle_freshness
 from services.audit_store import append_event, recent_events, recall, verify_chain
 from orchestration.supervisor import supervisor
 
+from core.paper_ledger import PaperLedger
+from orchestration.paper_cycle import PaperCycleRunner
+from services.mt5_market_data import MT5MarketDataProvider
+from services.mt5_instrument_intelligence import MT5InstrumentIntelligence
+
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
 AGENT_ROLES=["executive","market_intelligence","quantitative_research","market_regime","volatility","risk","portfolio"]
@@ -34,6 +39,20 @@ class Runtime:
         self.running=False; self.started_at=None; self.cycles_completed=0; self.last_error=None
         self.kill_switch_active=False
 runtime=Runtime()
+paper_ledger=PaperLedger(settings.PAPER_LEDGER_PATH)
+paper_cycle_runner=PaperCycleRunner(
+    database_path=settings.PAPER_LEDGER_PATH,
+    market_data=MT5MarketDataProvider(),
+    instrument_provider=MT5InstrumentIntelligence(),
+    portfolio_provider=portfolio_provider,
+    supervisor=supervisor,
+    kill_switch=lambda: runtime.kill_switch_active or supervisor.paused,
+    max_per_trade_risk=settings.RISK_PER_TRADE,
+    risk_limits={"max_daily_drawdown": settings.MAX_DAILY_DRAWDOWN,
+                 "max_weekly_drawdown": settings.MAX_WEEKLY_DRAWDOWN,
+                 "max_open_risk": settings.MAX_OPEN_RISK,
+                 "max_spread_pips": settings.MAX_SPREAD_PIPS},
+)
 @asynccontextmanager
 async def lifespan(app:FastAPI):
     config_report = validate_runtime_config()
@@ -406,6 +425,166 @@ document.getElementById('run').onclick=async()=>{
  }catch(e){out.textContent=String(e);msg.textContent='Analysis unavailable. Check provider configuration and market data.';}
 };
 </script></body></html>"""
+
+class PaperOrderRequest(BaseModel):
+    symbol: str = Field(min_length=6, max_length=6, pattern=r"^[A-Za-z]{6}$")
+    side: str
+    equity: float = Field(gt=0)
+    day_start_equity: float = Field(gt=0)
+    risk_fraction: float = Field(gt=0, le=.01)
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float | None = Field(default=None, gt=0)
+    tick_size: float = Field(gt=0)
+    tick_value_per_lot: float = Field(gt=0)
+    volume_min: float = Field(gt=0)
+    volume_max: float = Field(gt=0)
+    volume_step: float = Field(gt=0)
+    estimated_cost_per_lot: float = Field(ge=0)
+    commission_per_lot: float = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_direction(self):
+        if self.side not in ("long", "short"):
+            raise ValueError("side must be long or short")
+        if self.side == "long" and self.stop_price >= self.entry_price:
+            raise ValueError("Long stop must be below entry")
+        if self.side == "short" and self.stop_price <= self.entry_price:
+            raise ValueError("Short stop must be above entry")
+        if self.target_price is not None:
+            if self.side == "long" and self.target_price <= self.entry_price:
+                raise ValueError("Long target must be above entry")
+            if self.side == "short" and self.target_price >= self.entry_price:
+                raise ValueError("Short target must be below entry")
+        return self
+
+class PaperCloseRequest(BaseModel):
+    exit_price: float = Field(gt=0)
+
+class PaperMarksRequest(BaseModel):
+    marks: dict[str, float] = Field(min_length=1, max_length=100)
+    @model_validator(mode="after")
+    def validate_marks(self):
+        if any(price <= 0 for price in self.marks.values()):
+            raise ValueError("mark prices must be positive")
+        return self
+
+class PaperCycleRequest(BaseModel):
+    cycle_key: str = Field(min_length=8, max_length=128)
+    symbol: str = Field(min_length=6, max_length=6, pattern=r"^[A-Z]{6}$")
+    count: int = Field(default=300, ge=100, le=5000)
+    risk_fraction: float = Field(default=.01, gt=0, le=.01)
+    stop_price: float | None = Field(default=None, gt=0)
+    target_price: float | None = Field(default=None, gt=0)
+    commission_per_lot: float | None = Field(default=None, ge=0)
+    estimated_cost_per_lot: float | None = Field(default=None, ge=0)
+
+@app.post("/paper/orders")
+async def create_paper_order(request: PaperOrderRequest, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    now = datetime.now(timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    day_equity = paper_ledger.get_or_set_day_start_equity(day_start[:10], request.day_start_equity)
+    try:
+        sizing = size_position(
+            equity=request.equity,
+            risk_fraction=request.risk_fraction,
+            entry_price=request.entry_price,
+            stop_price=request.stop_price,
+            tick_size=request.tick_size,
+            tick_value_per_lot=request.tick_value_per_lot,
+            volume_min=request.volume_min,
+            volume_max=request.volume_max,
+            volume_step=request.volume_step,
+            # Include the configured round-trip commission in pre-trade risk sizing.
+            estimated_cost_per_lot=request.estimated_cost_per_lot + request.commission_per_lot,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if not sizing.approved:
+        raise HTTPException(status_code=409, detail=sizing.reason)
+    try:
+        position = paper_ledger.create_position_guarded(
+            day_start_iso=day_start,
+            daily_loss_limit=day_equity * settings.MAX_DRAWDOWN,
+            portfolio_risk_limit=request.equity * 0.02,
+            max_mark_age_seconds=60,
+            symbol=request.symbol.upper(), side=request.side,
+            volume_lots=sizing.volume_lots, entry_price=request.entry_price,
+            stop_price=request.stop_price, target_price=request.target_price,
+            tick_size=request.tick_size, tick_value_per_lot=request.tick_value_per_lot,
+            commission_per_lot=request.commission_per_lot,
+            risk_budget=sizing.risk_budget, estimated_loss=sizing.estimated_loss,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"mode":"paper","broker_order_sent":False,"day_start_equity":day_equity,"position":position,"sizing":asdict(sizing)}
+
+@app.get("/paper/positions")
+async def list_paper_positions(status: str | None = None, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    if status not in (None, "open", "closed"):
+        raise HTTPException(status_code=422, detail="status must be open or closed")
+    return {"mode":"paper","broker_orders_sent":0,"positions":paper_ledger.list_positions(status)}
+
+@app.post("/paper/positions/{position_id}/close")
+async def close_paper_position(position_id: str, request: PaperCloseRequest, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    try:
+        position = paper_ledger.close_position(position_id, request.exit_price)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if position is None:
+        raise HTTPException(status_code=404, detail="Paper position not found")
+    return {"mode":"paper","broker_order_sent":False,"position":position}
+
+@app.post("/paper/marks")
+async def update_paper_marks(request: PaperMarksRequest, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    try:
+        observed_at = paper_ledger.update_marks(request.marks)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"mode": "paper", "observed_at": observed_at, "symbols_updated": len(request.marks),
+            "broker_order_sent": False}
+
+@app.post("/paper/cycles/run")
+async def run_supervised_paper_cycle(request: PaperCycleRequest, x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    if not settings.MT5_READ_ONLY_ENABLED:
+        raise HTTPException(status_code=503, detail="Read-only MT5 integration is disabled")
+    proposal = None
+    if request.stop_price is not None:
+        proposal = {"stop_price": request.stop_price, "target_price": request.target_price,
+                    "commission_per_lot": request.commission_per_lot,
+                    "estimated_cost_per_lot": request.estimated_cost_per_lot}
+    return await paper_cycle_runner.run_cycle(cycle_key=request.cycle_key,
+        canonical_symbol=request.symbol, count=request.count, risk_fraction=request.risk_fraction,
+        proposal=proposal)
+
+@app.get("/paper/cycles/metrics")
+async def supervised_paper_cycle_metrics(x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    return paper_cycle_runner.metrics()
+
+@app.get("/paper/events")
+async def paper_event_history(limit: int = Query(default=100, ge=1, le=1000), x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    return {"mode": "paper", "events": paper_ledger.recent_events(limit), "broker_order_sent": False}
+
+@app.get("/paper/risk")
+async def paper_risk_status(day_start_equity: float = Query(gt=0), x_admin_token: str | None = Header(default=None)):
+    _require_admin(x_admin_token)
+    now = datetime.now(timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    day_equity = paper_ledger.get_or_set_day_start_equity(day_start[:10], day_start_equity)
+    risk = paper_ledger.risk_snapshot(day_start, max_mark_age_seconds=60)
+    loss_limit = day_equity * settings.MAX_DRAWDOWN
+    loss_within_limit = risk["total_pnl"] is not None and risk["total_pnl"] > -loss_limit
+    return {"mode": "paper", **risk, "day_start_equity": day_equity,
+            "daily_loss_limit": loss_limit,
+            "new_orders_allowed": loss_within_limit and risk["mark_data_valid"],
+            "live_trading_enabled": False, "broker_order_sent": False}
 
 @app.get("/dashboard",response_class=HTMLResponse)
 async def dashboard():

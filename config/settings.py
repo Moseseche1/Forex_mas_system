@@ -17,6 +17,7 @@ class Settings:
     UPDATE_INTERVAL = max(5, int(os.getenv("UPDATE_INTERVAL", "30")))
     TOTAL_AGENTS = max(1, min(50, int(os.getenv("TOTAL_AGENTS", "7"))))
     RISK_PER_TRADE = float(os.getenv("RISK_PER_TRADE", "0.01"))
+    PAPER_LEDGER_PATH = os.getenv("PAPER_LEDGER_PATH", ".data/olympus_paper.sqlite3")
     MAX_DRAWDOWN = float(os.getenv("MAX_DRAWDOWN", "0.03"))
     MAX_DAILY_DRAWDOWN = float(os.getenv("MAX_DAILY_DRAWDOWN", "0.03"))
     MAX_WEEKLY_DRAWDOWN = float(os.getenv("MAX_WEEKLY_DRAWDOWN", "0.05"))
