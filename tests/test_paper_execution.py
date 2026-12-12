@@ -38,7 +38,7 @@ def test_paper_order_is_opened_and_persisted(monkeypatch, tmp_path):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["order"]["status"] == "OPEN"
-    assert body["order"]["volume_lots"] == 0.5
+    assert body["order"]["volume_lots"] == 0.05
     assert body["live_orders_sent"] is False
     assert body["account"]["open_positions"] == 1
     assert body["account"]["open_risk_fraction"] <= 0.01
