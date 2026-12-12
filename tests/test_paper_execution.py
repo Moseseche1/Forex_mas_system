@@ -126,5 +126,5 @@ def test_non_finite_order_values_are_rejected(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     data = payload()
     data["entry_price"] = float("nan")
-    response = client.post("/paper/orders", json=data)
+    response = client.post("/paper/orders", content=json.dumps(data, allow_nan=True), headers={"Content-Type": "application/json"})
     assert response.status_code == 422
