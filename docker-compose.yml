@@ -12,3 +12,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    volumes:
+      - olympus_data:/app/data
+
+volumes:
+  olympus_data:

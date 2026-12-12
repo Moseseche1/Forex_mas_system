@@ -5,9 +5,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from dataclasses import asdict
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, model_validator
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Literal
+import os
+from math import isfinite
 from config.settings import settings
 from core.risk import size_position
 from core.backtest import run_backtest
@@ -15,6 +19,9 @@ from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
+from paper.engine import PaperExecutionStore
+
+PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -29,7 +36,18 @@ async def lifespan(app:FastAPI):
     logger.info("Olympus FX ready in paper-only mode")
     yield
     runtime.running=False
+paper_store = PaperExecutionStore(os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3"))
+
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error_handler(request: Request, exc: RequestValidationError):
+    # Exclude raw input/context: invalid NaN/Infinity values are not JSON serializable.
+    safe_errors = [
+        {"loc": error.get("loc", []), "msg": error.get("msg", "Invalid input"), "type": error.get("type", "value_error")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
 
 def _now(): return datetime.now(timezone.utc).isoformat()
 def _require_admin(token):
@@ -164,6 +182,74 @@ async def orchestrate_agents(request:OrchestrationRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=422,detail=str(exc))
+
+
+class PaperOrderRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    idempotency_key: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9._-]+$")
+    side: Literal["long", "short"]
+    initial_equity: float = Field(default=1000, gt=0)
+    risk_fraction: float = Field(default=0.01, gt=0, le=0.01)
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float = Field(gt=0)
+    tick_size: float = Field(gt=0)
+    tick_value_per_lot: float = Field(gt=0)
+    volume_min: float = Field(default=0.01, gt=0)
+    volume_max: float = Field(default=100, gt=0)
+    volume_step: float = Field(default=0.01, gt=0)
+    estimated_cost_per_lot: float = Field(default=0, ge=0)
+    max_drawdown: float = Field(default=PAPER_MAX_DRAWDOWN, gt=0, le=PAPER_MAX_DRAWDOWN)
+    max_portfolio_risk_fraction: float = Field(default=0.03, gt=0, le=0.03)
+    max_open_positions: int = Field(default=5, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def validate_levels(self):
+        if self.volume_max < self.volume_min:
+            raise ValueError("volume_max must be at least volume_min")
+        if self.side == "long" and not (self.stop_price < self.entry_price < self.target_price):
+            raise ValueError("long orders require stop < entry < target")
+        if self.side == "short" and not (self.target_price < self.entry_price < self.stop_price):
+            raise ValueError("short orders require target < entry < stop")
+        return self
+
+
+class PaperCloseRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    exit_price: float = Field(gt=0)
+
+
+@app.get("/paper/account")
+async def paper_account(initial_equity: float | None = None):
+    try:
+        return paper_store.account_snapshot(initial_equity)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/paper/orders")
+async def paper_orders(limit: int = 100):
+    try:
+        return {"orders": paper_store.list_orders(limit), "live_orders_sent": False}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/paper/orders")
+async def create_paper_order(request: PaperOrderRequest):
+    try:
+        return paper_store.place_order(request.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/paper/orders/{order_id}/close")
+async def close_paper_order(order_id: str, request: PaperCloseRequest):
+    try:
+        return paper_store.close_order(order_id, **request.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 @app.get("/market/status")
 async def market_status():

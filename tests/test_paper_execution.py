@@ -1,0 +1,163 @@
+from fastapi.testclient import TestClient
+import json
+import main
+from main import app
+from paper.engine import PaperExecutionStore
+
+client = TestClient(app)
+
+
+def payload(key="paper-test-0001"):
+    return {
+        "idempotency_key": key,
+        "symbol": "EURUSD",
+        "side": "long",
+        "initial_equity": 1000,
+        "risk_fraction": 0.01,
+        "entry_price": 1.1000,
+        "stop_price": 1.0980,
+        "target_price": 1.1040,
+        "tick_size": 0.0001,
+        "tick_value_per_lot": 10,
+        "volume_min": 0.01,
+        "volume_max": 10,
+        "volume_step": 0.01,
+        "estimated_cost_per_lot": 0,
+        "max_drawdown": 0.03,
+        "max_portfolio_risk_fraction": 0.03,
+        "max_open_positions": 5,
+    }
+
+
+def setup_store(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "paper_store", PaperExecutionStore(str(tmp_path / "paper.sqlite3")))
+
+
+def test_paper_order_is_opened_and_persisted(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    response = client.post("/paper/orders", json=payload())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["order"]["status"] == "OPEN"
+    assert body["order"]["volume_lots"] == 0.05
+    assert body["live_orders_sent"] is False
+    assert body["account"]["open_positions"] == 1
+    assert body["account"]["open_risk_fraction"] <= 0.01
+    assert client.get("/paper/orders").json()["orders"][0]["order_id"] == body["order"]["order_id"]
+
+
+def test_paper_order_idempotency_prevents_duplicate_positions(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    first = client.post("/paper/orders", json=payload()).json()
+    replay = client.post("/paper/orders", json=payload()).json()
+    assert replay["idempotent_replay"] is True
+    assert replay["order"]["order_id"] == first["order"]["order_id"]
+    assert client.get("/paper/account").json()["open_positions"] == 1
+
+
+def test_idempotency_key_cannot_be_reused_for_different_request(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    client.post("/paper/orders", json=payload())
+    changed = payload()
+    changed["entry_price"] = 1.101
+    response = client.post("/paper/orders", json=changed)
+    assert response.status_code == 422
+    assert "different request" in response.json()["detail"]
+
+
+def test_aggregate_open_risk_limit_blocks_second_order(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    assert client.post("/paper/orders", json=payload("paper-risk-0001")).status_code == 200
+    second = payload("paper-risk-0002")
+    second["max_portfolio_risk_fraction"] = 0.015
+    response = client.post("/paper/orders", json=second)
+    assert response.status_code == 422
+    assert "aggregate open risk" in response.json()["detail"]
+
+
+def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    opened = client.post("/paper/orders", json=payload()).json()["order"]
+    response = client.post(f"/paper/orders/{opened['order_id']}/close", json={
+        "exit_price": 1.1020,
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["order"]["status"] == "CLOSED"
+    assert abs(body["net_pnl"] - 10) < 1e-8
+    assert body["account"]["equity"] == 1010
+    assert body["account"]["open_positions"] == 0
+
+
+def test_closed_order_cannot_be_closed_twice(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    opened = client.post("/paper/orders", json=payload()).json()["order"]
+    close_payload = {"exit_price": 1.102}
+    assert client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload).status_code == 200
+    again = client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload)
+    assert again.status_code == 422
+    assert "already closed" in again.json()["detail"]
+
+
+def test_order_rejects_wrong_stop_target_geometry(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    bad = payload()
+    bad["stop_price"] = 1.101
+    response = client.post("/paper/orders", json=bad)
+    assert response.status_code == 422
+
+
+def test_paper_account_rejects_initial_equity_reset(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    client.get("/paper/account?initial_equity=1000")
+    response = client.get("/paper/account?initial_equity=2000")
+    assert response.status_code == 422
+
+
+def test_drawdown_limit_cannot_be_raised_by_api_caller(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["max_drawdown"] = 0.50
+    response = client.post("/paper/orders", content=json.dumps(data, allow_nan=True), headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_non_finite_order_values_are_rejected(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["entry_price"] = float("nan")
+    response = client.post("/paper/orders", content=json.dumps(data, allow_nan=True), headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_open_position_limit_cannot_be_raised(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["max_open_positions"] = 6
+    response = client.post("/paper/orders", json=data)
+    assert response.status_code == 422
+
+
+def test_account_snapshot_uses_existing_non_default_equity(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["initial_equity"] = 250
+    opened = client.post("/paper/orders", json=data)
+    assert opened.status_code == 200, opened.text
+    snapshot = client.get("/paper/account")
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["initial_equity"] == 250
+    assert snapshot.json()["equity"] == 250
+
+
+def test_paper_ledger_recovers_open_position_after_store_restart(monkeypatch, tmp_path):
+    database = tmp_path / "paper-recovery.sqlite3"
+    first_store = PaperExecutionStore(str(database))
+    monkeypatch.setattr(main, "paper_store", first_store)
+    opened = client.post("/paper/orders", json=payload()).json()["order"]
+    recovered_store = PaperExecutionStore(str(database))
+    recovered = recovered_store.list_orders()
+    assert len(recovered) == 1
+    assert recovered[0]["order_id"] == opened["order_id"]
+    assert recovered[0]["status"] == "OPEN"
+    assert recovered_store.account_snapshot()["open_positions"] == 1
