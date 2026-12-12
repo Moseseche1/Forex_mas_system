@@ -44,6 +44,10 @@ class AuditStore:
         connection.execute("PRAGMA synchronous=FULL")
         try:
             yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
         finally:
             connection.close()
 
