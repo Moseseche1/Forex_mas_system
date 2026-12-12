@@ -128,3 +128,23 @@ def test_non_finite_order_values_are_rejected(monkeypatch, tmp_path):
     data["entry_price"] = float("nan")
     response = client.post("/paper/orders", content=json.dumps(data, allow_nan=True), headers={"Content-Type": "application/json"})
     assert response.status_code == 422
+
+
+def test_open_position_limit_cannot_be_raised(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["max_open_positions"] = 6
+    response = client.post("/paper/orders", json=data)
+    assert response.status_code == 422
+
+
+def test_account_snapshot_uses_existing_non_default_equity(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["initial_equity"] = 250
+    opened = client.post("/paper/orders", json=data)
+    assert opened.status_code == 200, opened.text
+    snapshot = client.get("/paper/account")
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["initial_equity"] == 250
+    assert snapshot.json()["equity"] == 250
