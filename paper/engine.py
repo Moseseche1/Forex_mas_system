@@ -1,0 +1,217 @@
+"""Deterministic paper execution ledger. No broker or live-order interfaces exist here."""
+import hashlib
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from math import isfinite
+from core.risk import size_position
+
+
+class PaperExecutionStore:
+    def __init__(self, database_path="data/olympus_paper.sqlite3"):
+        self.database_path = database_path
+        if database_path != ":memory:":
+            Path(database_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS paper_account (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                initial_equity REAL NOT NULL,
+                equity REAL NOT NULL,
+                peak_equity REAL NOT NULL,
+                created_at TEXT NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS paper_orders (
+                order_id TEXT PRIMARY KEY,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                request_hash TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                entry_price REAL NOT NULL,
+                stop_price REAL NOT NULL,
+                target_price REAL NOT NULL,
+                volume_lots REAL NOT NULL,
+                risk_amount REAL NOT NULL,
+                status TEXT NOT NULL,
+                opened_at TEXT NOT NULL,
+                closed_at TEXT,
+                exit_price REAL,
+                net_pnl REAL,
+                close_reason TEXT
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_paper_orders_status ON paper_orders(status)")
+
+    def _connect(self):
+        db = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def _account(self, db, initial_equity):
+        row = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+        if row is None:
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute("INSERT INTO paper_account VALUES (1,?,?,?,?)",
+                       (initial_equity, initial_equity, initial_equity, now))
+            row = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+        elif abs(row["initial_equity"] - initial_equity) > max(1e-8, initial_equity * 1e-8):
+            raise ValueError("initial_equity does not match the existing paper account")
+        return row
+
+    def account_snapshot(self, initial_equity=1000.0):
+        if not isfinite(initial_equity) or initial_equity <= 0:
+            raise ValueError("initial_equity must be finite and positive")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            account = self._account(db, initial_equity)
+            open_orders = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
+            risk_open = sum(row["risk_amount"] for row in open_orders)
+            closed = db.execute("SELECT COUNT(*) AS n FROM paper_orders WHERE status='CLOSED'").fetchone()["n"]
+            db.commit()
+            return {
+                "initial_equity": account["initial_equity"],
+                "equity": account["equity"],
+                "peak_equity": account["peak_equity"],
+                "drawdown_fraction": max(0.0, (account["peak_equity"] - account["equity"]) / account["peak_equity"]),
+                "open_positions": len(open_orders),
+                "open_risk_amount": risk_open,
+                "open_risk_fraction": risk_open / account["equity"] if account["equity"] > 0 else 1.0,
+                "closed_positions": closed,
+                "mode": "paper_only",
+                "live_orders_sent": False,
+            }
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def place_order(self, request):
+        payload = dict(request)
+        key = payload.pop("idempotency_key")
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        request_hash = hashlib.sha256(encoded.encode()).hexdigest()
+        now = datetime.now(timezone.utc).isoformat()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT * FROM paper_orders WHERE idempotency_key=?", (key,)).fetchone()
+            if prior:
+                if prior["request_hash"] != request_hash:
+                    raise ValueError("idempotency_key was already used with a different request")
+                account = self._account(db, payload["initial_equity"])
+                db.commit()
+                return {"order": dict(prior), "account": self._snapshot_in_transaction(db, account),
+                        "idempotent_replay": True, "live_orders_sent": False}
+
+            account = self._account(db, payload["initial_equity"])
+            equity = account["equity"]
+            drawdown = max(0.0, (account["peak_equity"] - equity) / account["peak_equity"])
+            if drawdown >= payload["max_drawdown"]:
+                raise ValueError("portfolio drawdown limit reached; new paper orders blocked")
+            if drawdown < 0 or payload["risk_fraction"] > 0.01:
+                raise ValueError("risk policy violation")
+
+            open_rows = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
+            if len(open_rows) >= payload["max_open_positions"]:
+                raise ValueError("maximum open paper positions reached")
+            open_risk = sum(row["risk_amount"] for row in open_rows)
+            sizing = size_position(
+                equity=equity,
+                risk_fraction=payload["risk_fraction"],
+                entry_price=payload["entry_price"],
+                stop_price=payload["stop_price"],
+                tick_size=payload["tick_size"],
+                tick_value_per_lot=payload["tick_value_per_lot"],
+                volume_min=payload["volume_min"],
+                volume_max=payload["volume_max"],
+                volume_step=payload["volume_step"],
+                estimated_cost_per_lot=payload["estimated_cost_per_lot"],
+            )
+            if not sizing.approved:
+                raise ValueError(sizing.reason)
+            if (open_risk + sizing.estimated_loss) / equity > payload["max_portfolio_risk_fraction"]:
+                raise ValueError("aggregate open risk would exceed portfolio risk limit")
+
+            order_id = str(uuid.uuid4())
+            db.execute("""INSERT INTO paper_orders
+                (order_id,idempotency_key,request_hash,symbol,side,entry_price,stop_price,target_price,
+                 volume_lots,risk_amount,status,opened_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (order_id, key, request_hash, payload["symbol"], payload["side"],
+                 payload["entry_price"], payload["stop_price"], payload["target_price"],
+                 sizing.volume_lots, sizing.estimated_loss, "OPEN", now))
+            account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            order = db.execute("SELECT * FROM paper_orders WHERE order_id=?", (order_id,)).fetchone()
+            snapshot = self._snapshot_in_transaction(db, account)
+            db.commit()
+            return {"order": dict(order), "account": snapshot, "idempotent_replay": False,
+                    "sizing": {"risk_budget": sizing.risk_budget, "estimated_loss": sizing.estimated_loss},
+                    "live_orders_sent": False}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _snapshot_in_transaction(self, db, account):
+        open_rows = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
+        open_risk = sum(row["risk_amount"] for row in open_rows)
+        closed = db.execute("SELECT COUNT(*) AS n FROM paper_orders WHERE status='CLOSED'").fetchone()["n"]
+        return {
+            "initial_equity": account["initial_equity"], "equity": account["equity"],
+            "peak_equity": account["peak_equity"],
+            "drawdown_fraction": max(0.0, (account["peak_equity"]-account["equity"])/account["peak_equity"]),
+            "open_positions": len(open_rows), "open_risk_amount": open_risk,
+            "open_risk_fraction": open_risk/account["equity"] if account["equity"] > 0 else 1.0,
+            "closed_positions": closed, "mode": "paper_only", "live_orders_sent": False,
+        }
+
+    def close_order(self, order_id, exit_price, tick_size, tick_value_per_lot, estimated_cost_per_lot):
+        vals = (exit_price, tick_size, tick_value_per_lot, estimated_cost_per_lot)
+        if not all(isfinite(float(v)) for v in vals) or exit_price <= 0 or tick_size <= 0 or tick_value_per_lot <= 0 or estimated_cost_per_lot < 0:
+            raise ValueError("invalid close price or contract economics")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM paper_orders WHERE order_id=?", (order_id,)).fetchone()
+            if row is None:
+                raise ValueError("paper order not found")
+            if row["status"] != "OPEN":
+                raise ValueError("paper order is already closed")
+            direction = 1 if row["side"] == "long" else -1
+            gross = direction * (exit_price-row["entry_price"]) / tick_size * tick_value_per_lot * row["volume_lots"]
+            costs = estimated_cost_per_lot * row["volume_lots"]
+            net = gross - costs
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute("""UPDATE paper_orders SET status='CLOSED',closed_at=?,exit_price=?,net_pnl=?,close_reason='manual_paper_close'
+                          WHERE order_id=? AND status='OPEN'""", (now, exit_price, net, order_id))
+            account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            new_equity = account["equity"] + net
+            peak = max(account["peak_equity"], new_equity)
+            db.execute("UPDATE paper_account SET equity=?,peak_equity=? WHERE id=1", (new_equity, peak))
+            updated = db.execute("SELECT * FROM paper_orders WHERE order_id=?", (order_id,)).fetchone()
+            acct = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            snapshot = self._snapshot_in_transaction(db, acct)
+            db.commit()
+            return {"order": dict(updated), "account": snapshot, "gross_pnl": gross,
+                    "estimated_costs": costs, "net_pnl": net, "live_orders_sent": False}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def list_orders(self, limit=100):
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT * FROM paper_orders ORDER BY opened_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            db.close()
