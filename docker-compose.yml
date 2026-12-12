@@ -10,5 +10,10 @@ services:
       TRADING_MODE: paper
       ALLOW_LIVE_TRADING: "false"
     restart: unless-stopped
+    volumes:
+      - olympus_data:/app/data
+
+volumes:
+  olympus_data:
     security_opt:
       - no-new-privileges:true
