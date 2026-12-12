@@ -73,7 +73,7 @@ No return or accuracy is promised. Do not run live funds based on backtest outpu
 ## Paper execution foundation (Phase 2)
 - Paper orders are simulated at the caller-supplied reference entry price; this is not a live quote or broker fill.
 - A SQLite ledger persists the paper account, open/closed positions, idempotency keys and contract economics. Set `OLYMPUS_PAPER_DB` to a durable mounted path in deployments.
-- Each order is sized using the existing broker tick-economics risk calculator, with a maximum 1% equity risk per trade. Aggregate open stop-risk is capped at 3% of equity; the configured maximum drawdown blocks new entries at 3%; open positions are capped at five by default.
+- Each order is sized using the existing broker tick-economics risk calculator, with a maximum 1% equity risk per trade. Aggregate open stop-risk is capped at 3% of equity; the configured maximum drawdown blocks new entries at 3%; open positions are hard-capped at five.
 - Duplicate idempotency keys with identical requests return the original order; reusing a key with different inputs is rejected.
 - Closing a position realizes simulated P&L using the contract economics persisted at entry. Closing is manual in this increment; automatic stop/target triggering, intrabar fills, spread dynamics, swap, margin and unrealized mark-to-market are not implemented yet.
 - These endpoints never connect to MT5 or send broker orders. They are a foundation for testing, not evidence of profitability or live-trading readiness.
