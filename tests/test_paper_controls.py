@@ -5,6 +5,8 @@ from paper.exits import evaluate_candle_exit
 from paper.daily_risk import DailyRiskLedger
 from core.backtest import run_backtest
 from paper.engine import PaperExecutionStore
+from fastapi.testclient import TestClient
+import main
 
 
 def order(side="long", stop=1.098, target=1.104):
@@ -123,3 +125,26 @@ def test_paper_store_processes_stop_exit_once_and_updates_equity(tmp_path):
     replay = store.process_candle("EURUSD", "M5", "2026-12-12T10:05:00+02:00", candle)
     assert replay["duplicate_candle"] is True
     assert replay["closed_orders"] == []
+
+def test_historical_backtest_endpoint_uses_read_only_market_candles(monkeypatch):
+    candles = []
+    for i in range(60):
+        price = 1.1 + i * 0.0001
+        candles.append({"timestamp": f"2026-12-12T{i:02d}:00:00Z", "open": price,
+                        "high": price + 0.0002, "low": price - 0.0001,
+                        "close": price + 0.0001, "volume": 10, "source": "oanda"})
+
+    async def fake_history(symbol, granularity, count):
+        return candles[:count]
+
+    monkeypatch.setattr(main.market_data_service, "get_historical_data", fake_history)
+    client = TestClient(main.app)
+    response = client.post("/backtest/historical", json={
+        "symbol": "EURUSD", "granularity": "H1", "count": 60, "fast": 3, "slow": 8,
+        "spread": 0, "slippage": 0, "commission_per_lot": 0
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["source"] == "oanda"
+    assert body["bars_received"] == 60
+    assert body["backtest"]["assumptions"]["live_orders_sent"] is False
