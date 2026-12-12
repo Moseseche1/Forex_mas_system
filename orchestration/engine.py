@@ -1,6 +1,7 @@
 """Fail-closed coordinator for the existing deterministic research ensemble."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from math import isfinite
 import json
 from typing import Any
 from uuid import uuid4
@@ -38,14 +39,26 @@ def orchestrate_market(
     created_at = now.astimezone(timezone.utc).isoformat()
     data_time = data_as_of.astimezone(timezone.utc)
     data_time_text = data_time.isoformat()
+    # String encoding keeps even rejected non-finite inputs auditable without
+    # emitting non-standard JSON NaN/Infinity tokens.
     input_hash = sha256(
-        json.dumps([float(value) for value in closes], separators=(",", ":")).encode("utf-8")
+        json.dumps([str(value) for value in closes], separators=(",", ":")).encode("utf-8")
     ).hexdigest()
 
     reasons: list[str] = []
-    risk_veto = risk_fraction <= 0 or risk_fraction > MAX_RISK_FRACTION
-    risk_veto = risk_veto or current_drawdown < 0 or current_drawdown >= max_drawdown
-    volatility_veto = False
+    valid_risk = isfinite(risk_fraction) and 0 < risk_fraction <= MAX_RISK_FRACTION
+    valid_drawdown = isfinite(current_drawdown) and 0 <= current_drawdown < max_drawdown
+    valid_max_drawdown = isfinite(max_drawdown) and 0 < max_drawdown < 1
+    valid_volatility_limit = isfinite(max_bar_volatility) and max_bar_volatility > 0
+    valid_prices = all(isfinite(float(value)) and float(value) > 0 for value in closes)
+    risk_veto = not valid_risk or not valid_drawdown or not valid_max_drawdown
+    volatility_veto = not valid_volatility_limit
+    if not valid_prices:
+        reasons.append("invalid_price_data")
+    if not valid_volatility_limit:
+        reasons.append("invalid_volatility_threshold")
+    if not valid_max_drawdown:
+        reasons.append("invalid_max_drawdown")
     analysis = None
 
     age_seconds = (now.astimezone(timezone.utc) - data_time).total_seconds()
@@ -54,9 +67,9 @@ def orchestrate_market(
     elif age_seconds < -MAX_FUTURE_SKEW_SECONDS:
         reasons.append("market_data_timestamp_in_future")
 
-    if risk_fraction <= 0 or risk_fraction > MAX_RISK_FRACTION:
+    if not valid_risk:
         reasons.append("risk_fraction_out_of_bounds")
-    if current_drawdown < 0 or current_drawdown >= max_drawdown:
+    if not valid_drawdown:
         reasons.append("drawdown_limit_breached")
 
     if not reasons:
@@ -93,8 +106,8 @@ def orchestrate_market(
         "risk_veto": risk_veto,
         "volatility_veto": volatility_veto,
     }
-    store = audit_store or AuditStore()
     try:
+        store = audit_store if audit_store is not None else AuditStore()
         store.record(event)
         audit_status = "persisted"
     except Exception:
