@@ -1,8 +1,10 @@
 from fastapi.testclient import TestClient
+from datetime import datetime, timezone, timedelta
 import json
 import main
 from main import app
 from paper.engine import PaperExecutionStore
+from paper.daily_risk import DailyRiskLedger
 
 client = TestClient(app)
 
@@ -10,6 +12,7 @@ client = TestClient(app)
 def payload(key="paper-test-0001"):
     return {
         "idempotency_key": key,
+        "broker_server_time": "2026-12-12T10:00:00+02:00",
         "symbol": "EURUSD",
         "side": "long",
         "initial_equity": 1000,
@@ -29,8 +32,13 @@ def payload(key="paper-test-0001"):
     }
 
 
-def setup_store(monkeypatch, tmp_path):
-    monkeypatch.setattr(main, "paper_store", PaperExecutionStore(str(tmp_path / "paper.sqlite3")))
+def setup_store(monkeypatch, tmp_path, equity=1000):
+    database = str(tmp_path / "paper.sqlite3")
+    monkeypatch.setattr(main, "paper_store", PaperExecutionStore(database))
+    ledger = DailyRiskLedger(database)
+    monkeypatch.setattr(main, "daily_risk_ledger", ledger)
+    monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", 0.02)
+    ledger.mark_equity(datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=2))), equity, 0.02)
 
 
 def test_paper_order_is_opened_and_persisted(monkeypatch, tmp_path):
@@ -139,7 +147,7 @@ def test_open_position_limit_cannot_be_raised(monkeypatch, tmp_path):
 
 
 def test_account_snapshot_uses_existing_non_default_equity(monkeypatch, tmp_path):
-    setup_store(monkeypatch, tmp_path)
+    setup_store(monkeypatch, tmp_path, equity=250)
     data = payload()
     data["initial_equity"] = 250
     opened = client.post("/paper/orders", json=data)
