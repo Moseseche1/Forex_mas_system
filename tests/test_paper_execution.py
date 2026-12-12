@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import json
 import main
 from main import app
 from paper.engine import PaperExecutionStore
@@ -83,7 +84,7 @@ def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["order"]["status"] == "CLOSED"
-    assert body["net_pnl"] == 10
+    assert abs(body["net_pnl"] - 10) < 1e-8
     assert body["account"]["equity"] == 1010
     assert body["account"]["open_positions"] == 0
 
@@ -117,7 +118,7 @@ def test_drawdown_limit_cannot_be_raised_by_api_caller(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     data = payload()
     data["max_drawdown"] = 0.50
-    response = client.post("/paper/orders", json=data)
+    response = client.post("/paper/orders", content=json.dumps(data, allow_nan=True), headers={"Content-Type": "application/json"})
     assert response.status_code == 422
 
 
