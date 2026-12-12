@@ -354,6 +354,7 @@ async def create_paper_order(request: PaperOrderRequest):
     try:
         if PAPER_DAILY_LOSS_LIMIT is None:
             raise HTTPException(status_code=503, detail="Daily loss policy is not configured; new paper entries are fail-closed.")
+        paper_store.account_snapshot(request.initial_equity)
         quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
         valuation = paper_store.mark_to_market(quotes)
         daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
