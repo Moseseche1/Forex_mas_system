@@ -187,7 +187,7 @@ class PaperOrderRequest(BaseModel):
     volume_max: float = Field(default=100, gt=0)
     volume_step: float = Field(default=0.01, gt=0)
     estimated_cost_per_lot: float = Field(default=0, ge=0)
-    max_drawdown: float = Field(default=0.03, gt=0, lt=1)
+    max_drawdown: float = Field(default=settings.MAX_DRAWDOWN, gt=0, le=settings.MAX_DRAWDOWN)
     max_portfolio_risk_fraction: float = Field(default=0.03, gt=0, le=0.03)
     max_open_positions: int = Field(default=5, ge=1, le=20)
 
@@ -205,9 +205,6 @@ class PaperOrderRequest(BaseModel):
 class PaperCloseRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     exit_price: float = Field(gt=0)
-    tick_size: float = Field(gt=0)
-    tick_value_per_lot: float = Field(gt=0)
-    estimated_cost_per_lot: float = Field(default=0, ge=0)
 
 
 @app.get("/paper/account")
