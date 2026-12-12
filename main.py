@@ -20,7 +20,6 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
 from paper.engine import PaperExecutionStore
-from paper.exits import evaluate_candle_exit
 from paper.daily_risk import DailyRiskLedger
 
 PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
@@ -38,7 +37,6 @@ async def lifespan(app:FastAPI):
     logger.info("Olympus FX ready in paper-only mode")
     yield
     runtime.running=False
-paper_store = PaperExecutionStore(os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3"))
 PAPER_DB_PATH = os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3")
 paper_store = PaperExecutionStore(PAPER_DB_PATH)
 daily_risk_ledger = DailyRiskLedger(PAPER_DB_PATH)
@@ -287,7 +285,13 @@ async def daily_risk_status(broker_server_time: datetime):
 async def process_paper_candle(symbol: str, request: CandleProcessRequest):
     try:
         candle = {key: getattr(request, key) for key in ("open", "high", "low", "close")}
-        return paper_store.process_candle(symbol, request.timeframe, request.candle_time.isoformat(), candle)
+        result = paper_store.process_candle(symbol, request.timeframe, request.candle_time.isoformat(), candle)
+        if not result.get("duplicate_candle") and result.get("closed_orders") and PAPER_DAILY_LOSS_LIMIT is not None:
+            try:
+                result["daily_risk"] = daily_risk_ledger.mark_equity(request.candle_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+            except ValueError as exc:
+                result["daily_risk_warning"] = str(exc)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -325,7 +329,10 @@ async def close_paper_order(order_id: str, request: PaperCloseRequest):
     try:
         result = paper_store.close_order(order_id, exit_price=request.exit_price)
         if PAPER_DAILY_LOSS_LIMIT is not None and request.broker_server_time is not None:
-            daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+            try:
+                result["daily_risk"] = daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+            except ValueError as exc:
+                result["daily_risk_warning"] = str(exc)
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
