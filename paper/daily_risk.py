@@ -1,6 +1,6 @@
 """Persistent daily loss guard keyed to the broker's own trading-day date."""
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from math import isfinite
 from pathlib import Path
 
@@ -57,6 +57,13 @@ class DailyRiskLedger:
             else:
                 if abs(row["loss_limit_fraction"] - limit) > 1e-12:
                     raise ValueError("daily loss limit cannot change during a broker trading day")
+                # Reject out-of-order marks even when they share the same broker day.
+                # Compare instants in UTC so different explicit offsets cannot bypass ordering.
+                previous_time = datetime.fromisoformat(row["updated_at"])
+                if previous_time.tzinfo is None or previous_time.utcoffset() is None:
+                    raise ValueError("stored daily risk timestamp is invalid; refusing unsafe update")
+                if server_time.astimezone(timezone.utc) <= previous_time.astimezone(timezone.utc):
+                    raise ValueError("stale or duplicate broker timestamp; daily risk mark rejected")
                 start = row["starting_equity"]
                 loss = max(0.0, (start - float(equity)) / start)
                 halted = int(bool(row["halted"]) or loss >= limit)
