@@ -90,3 +90,31 @@ def test_orchestration_api_rejects_timezone_naive_timestamp():
         "data_as_of": "2026-12-12T20:00:00",
     })
     assert response.status_code == 422
+
+ 
+def test_non_finite_volatility_threshold_fails_closed_and_is_audited(tmp_path):
+    store = AuditStore(str(tmp_path / "audit.sqlite3"))
+    now = datetime.now(timezone.utc)
+    for threshold in (float("nan"), float("inf")):
+        result = orchestrate_market(
+            [1.0 + i * 0.001 for i in range(40)],
+            data_as_of=now,
+            max_bar_volatility=threshold,
+            audit_store=store,
+            now=now,
+        )
+        assert result["decision"] == "no_trade"
+        assert result["volatility_gate"]["veto"] is True
+        assert "invalid_volatility_threshold" in result["reason"]
+    assert len(store.recent()) == 2
+
+
+def test_non_finite_price_data_fails_closed_and_is_audited(tmp_path):
+    store = AuditStore(str(tmp_path / "audit.sqlite3"))
+    now = datetime.now(timezone.utc)
+    prices = [1.0 + i * 0.001 for i in range(40)]
+    prices[-1] = float("nan")
+    result = orchestrate_market(prices, data_as_of=now, audit_store=store, now=now)
+    assert result["decision"] == "no_trade"
+    assert result["reason"] == "invalid_price_data"
+    assert store.recent()[0]["decision"] == "no_trade"
