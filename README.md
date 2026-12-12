@@ -46,6 +46,14 @@ pytest -q
 ## Multi-agent research
 The initial ensemble is deterministic and explainable: market-intelligence (EMA trend), quantitative-research (RSI momentum), market-regime, volatility and risk specialists feed portfolio consensus; the executive role reports the result. The analysis runs only when requested. No continuous background agents, autonomous LLM loop or broker execution worker is active.
 
+## Supervised orchestration (feature branch)
+- `POST /agents/orchestrate` coordinates the existing deterministic ensemble and returns a trace ID, specialist analysis, independent risk/volatility gate results and an explicit research-only execution status.
+- The endpoint requires a timezone-aware `data_as_of` timestamp and fails closed when market data is older than five minutes or materially future-dated.
+- The coordinator enforces the configured maximum drawdown and the existing 1% per-trade risk ceiling. A risk veto, volatility veto, missing consensus, invalid analysis or stale timestamp results in `no_trade`.
+- Every orchestration attempt is written to a SQLite audit store. By default the database is `data/olympus_audit.sqlite3`; set `OLYMPUS_AUDIT_DB` to a durable mounted path in deployed environments. Only a SHA-256 hash of the input prices is stored, not the raw price series.
+- If audit persistence fails, the coordinator returns `no_trade`. The audit database must be backed up and monitored; a local ephemeral filesystem is not durable across replacement deployments.
+- This is supervised request/response orchestration, not a continuously running worker. It does not connect to MT5, submit, queue or manage broker orders, and it does not make live trading available.
+
 ## Backtesting caveats
 The backtester is a research baseline, not evidence of a profitable strategy. Supply broker-correct tick size/value, lot constraints, account-currency conversion, spread, commission and slippage. It does not yet model swaps, financing, partial fills, variable spreads, latency, margin liquidation, multi-currency conversion or portfolio-level correlated exposure. Results must be independently reconciled with broker data before use.
 

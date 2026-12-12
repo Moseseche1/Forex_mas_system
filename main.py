@@ -14,6 +14,7 @@ from core.backtest import run_backtest
 from core.signals import ema_crossover, rsi
 from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
+from orchestration.engine import orchestrate_market
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -140,6 +141,29 @@ class AgentAnalysisRequest(BaseModel):
 async def analyze_agents(request:AgentAnalysisRequest):
     try: return analyze_market(**request.model_dump())
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
+
+class OrchestrationRequest(BaseModel):
+    closes:list[float]=Field(min_length=30,max_length=100000)
+    data_as_of:datetime
+    risk_fraction:float=Field(default=.01,gt=0,le=.01)
+    current_drawdown:float=Field(default=0,ge=0,lt=1)
+    max_bar_volatility:float=Field(default=.01,gt=0)
+
+    @model_validator(mode="after")
+    def require_timezone(self):
+        if self.data_as_of.tzinfo is None or self.data_as_of.utcoffset() is None:
+            raise ValueError("data_as_of must include a timezone")
+        return self
+
+@app.post("/agents/orchestrate")
+async def orchestrate_agents(request:OrchestrationRequest):
+    try:
+        return orchestrate_market(
+            **request.model_dump(),
+            max_drawdown=settings.MAX_DRAWDOWN,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc))
 
 @app.get("/market/status")
 async def market_status():
