@@ -114,7 +114,8 @@ def test_paper_store_processes_stop_exit_once_and_updates_equity(tmp_path):
         "initial_equity": 1000, "risk_fraction": 0.01, "entry_price": 1.1,
         "stop_price": 1.098, "target_price": 1.104, "tick_size": 0.0001,
         "tick_value_per_lot": 10, "volume_min": 0.01, "volume_max": 10,
-        "volume_step": 0.01, "estimated_cost_per_lot": 0
+        "volume_step": 0.01, "estimated_cost_per_lot": 0,
+        "max_drawdown": 0.03, "max_portfolio_risk_fraction": 0.03, "max_open_positions": 5
     })["order"]
     candle = {"open": 1.1, "high": 1.105, "low": 1.097, "close": 1.101}
     first = store.process_candle("EURUSD", "M5", "2026-12-12T10:05:00+02:00", candle)
