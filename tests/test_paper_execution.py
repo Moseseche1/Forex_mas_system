@@ -88,6 +88,7 @@ def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
     opened = client.post("/paper/orders", json=payload()).json()["order"]
     response = client.post(f"/paper/orders/{opened['order_id']}/close", json={
         "exit_price": 1.1020,
+        "broker_server_time": "2026-12-12T11:00:00+02:00",
     })
     assert response.status_code == 200, response.text
     body = response.json()
@@ -100,7 +101,7 @@ def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
 def test_closed_order_cannot_be_closed_twice(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     opened = client.post("/paper/orders", json=payload()).json()["order"]
-    close_payload = {"exit_price": 1.102}
+    close_payload = {"exit_price": 1.102, "broker_server_time": "2026-12-12T11:00:00+02:00"}
     assert client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload).status_code == 200
     again = client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload)
     assert again.status_code == 422
@@ -191,3 +192,26 @@ def test_daily_policy_unset_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", None)
     response = client.post("/paper/orders", json=payload("daily-unset-0001"))
     assert response.status_code == 503
+
+
+def test_mark_to_market_uses_executable_bid_for_long_and_halts_daily_risk(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    opened = client.post("/paper/orders", json=payload("mtm-order-0001")).json()["order"]
+    response = client.post("/paper/risk/daily/mark-to-market", json={
+        "broker_server_time": "2026-12-12T11:00:00+02:00",
+        "quotes": {"EURUSD": {"bid": 1.0950, "ask": 1.0952}}
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["valuation"]["positions"][0]["order_id"] == opened["order_id"]
+    assert body["valuation"]["equity_including_unrealized"] < 1000
+    assert body["daily_risk"]["entries_halted"] is True
+
+
+def test_mark_to_market_rejects_missing_quotes(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    client.post("/paper/orders", json=payload("mtm-missing-0001"))
+    response = client.post("/paper/risk/daily/mark-to-market", json={
+        "broker_server_time": "2026-12-12T11:00:00+02:00", "quotes": {"GBPUSD": {"bid": 1.25, "ask": 1.2502}}
+    })
+    assert response.status_code == 422
