@@ -4,6 +4,7 @@ import pytest
 from paper.exits import evaluate_candle_exit
 from paper.daily_risk import DailyRiskLedger
 from core.backtest import run_backtest
+from paper.engine import PaperExecutionStore
 
 
 def order(side="long", stop=1.098, target=1.104):
@@ -103,3 +104,22 @@ def test_historical_ohlc_replay_uses_stop_first_intrabar_assumption():
     assert result["trade_count"] == 1
     assert result["trades"][0]["exit_reason"] == "stop"
     assert result["assumptions"]["intrabar_conflict"] == "stop takes precedence"
+
+def test_paper_store_processes_stop_exit_once_and_updates_equity(tmp_path):
+    store = PaperExecutionStore(str(tmp_path / "paper.sqlite3"))
+    opened = store.place_order({
+        "idempotency_key": "candle-exit-0001", "symbol": "EURUSD", "side": "long",
+        "initial_equity": 1000, "risk_fraction": 0.01, "entry_price": 1.1,
+        "stop_price": 1.098, "target_price": 1.104, "tick_size": 0.0001,
+        "tick_value_per_lot": 10, "volume_min": 0.01, "volume_max": 10,
+        "volume_step": 0.01, "estimated_cost_per_lot": 0
+    })["order"]
+    candle = {"open": 1.1, "high": 1.105, "low": 1.097, "close": 1.101}
+    first = store.process_candle("EURUSD", "M5", "2026-12-12T10:05:00+02:00", candle)
+    assert first["duplicate_candle"] is False
+    assert first["closed_orders"][0]["order_id"] == opened["order_id"]
+    assert first["closed_orders"][0]["close_reason"] == "stop_loss"
+    assert first["account"]["open_positions"] == 0
+    replay = store.process_candle("EURUSD", "M5", "2026-12-12T10:05:00+02:00", candle)
+    assert replay["duplicate_candle"] is True
+    assert replay["closed_orders"] == []
