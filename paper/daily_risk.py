@@ -72,6 +72,23 @@ class DailyRiskLedger:
         finally:
             db.close()
 
+    def status(self, server_time: datetime, limit: float) -> dict:
+        day = self._validate(server_time, 1.0, limit)
+        db = sqlite3.connect(self.database_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            row = db.execute("SELECT * FROM daily_risk WHERE broker_day=?", (day,)).fetchone()
+            if row is None:
+                return {"broker_day": day, "initialized": False, "entries_allowed": False,
+                        "reason": "daily risk has not been initialized"}
+            return {"broker_day": day, "initialized": True, "starting_equity": row["starting_equity"],
+                    "latest_equity": row["latest_equity"], "daily_loss_fraction": row["loss_fraction"],
+                    "daily_loss_limit_fraction": row["loss_limit_fraction"],
+                    "entries_halted": bool(row["halted"]), "entries_allowed": not bool(row["halted"]),
+                    "risk_reducing_closes_allowed": True}
+        finally:
+            db.close()
+
     def assert_entry_allowed(self, server_time: datetime, limit: float) -> dict:
         day = self._validate(server_time, 1.0, limit)
         db = sqlite3.connect(self.database_path, timeout=10)
