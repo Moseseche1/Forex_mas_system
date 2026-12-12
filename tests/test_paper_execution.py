@@ -13,6 +13,7 @@ def payload(key="paper-test-0001"):
     return {
         "idempotency_key": key,
         "broker_server_time": "2026-12-12T10:00:00+02:00",
+        "quotes": {"EURUSD": {"bid": 1.1000, "ask": 1.1002}},
         "symbol": "EURUSD",
         "side": "long",
         "initial_equity": 1000,
