@@ -64,13 +64,19 @@ class PaperExecutionStore:
             raise ValueError("initial_equity does not match the existing paper account")
         return row
 
-    def account_snapshot(self, initial_equity=1000.0):
-        if not isfinite(initial_equity) or initial_equity <= 0:
+    def account_snapshot(self, initial_equity=None):
+        if initial_equity is not None and (not isfinite(initial_equity) or initial_equity <= 0):
             raise ValueError("initial_equity must be finite and positive")
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            account = self._account(db, initial_equity)
+            existing = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            if existing is None:
+                account = self._account(db, 1000.0 if initial_equity is None else initial_equity)
+            elif initial_equity is None:
+                account = existing
+            else:
+                account = self._account(db, initial_equity)
             open_orders = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
             risk_open = sum(row["risk_amount"] for row in open_orders)
             closed = db.execute("SELECT COUNT(*) AS n FROM paper_orders WHERE status='CLOSED'").fetchone()["n"]
