@@ -187,9 +187,9 @@ class PaperOrderRequest(BaseModel):
     volume_max: float = Field(default=100, gt=0)
     volume_step: float = Field(default=0.01, gt=0)
     estimated_cost_per_lot: float = Field(default=0, ge=0)
-    max_drawdown: float = Field(default=settings.MAX_DRAWDOWN, gt=0, le=settings.MAX_DRAWDOWN)
+    max_drawdown: float = Field(default=min(settings.MAX_DRAWDOWN, 0.03), gt=0, le=min(settings.MAX_DRAWDOWN, 0.03))
     max_portfolio_risk_fraction: float = Field(default=0.03, gt=0, le=0.03)
-    max_open_positions: int = Field(default=5, ge=1, le=20)
+    max_open_positions: int = Field(default=5, ge=1, le=5)
 
     @model_validator(mode="after")
     def validate_levels(self):
@@ -208,7 +208,7 @@ class PaperCloseRequest(BaseModel):
 
 
 @app.get("/paper/account")
-async def paper_account(initial_equity: float = 1000):
+async def paper_account(initial_equity: float | None = None):
     try:
         return paper_store.account_snapshot(initial_equity)
     except ValueError as exc:
