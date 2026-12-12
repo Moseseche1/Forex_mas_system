@@ -110,6 +110,9 @@ class PaperExecutionStore:
 
     def place_order(self, request):
         payload = dict(request)
+        payload.setdefault("max_drawdown", 0.03)
+        payload.setdefault("max_portfolio_risk_fraction", 0.03)
+        payload.setdefault("max_open_positions", 5)
         key = payload.pop("idempotency_key")
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         request_hash = hashlib.sha256(encoded.encode()).hexdigest()
