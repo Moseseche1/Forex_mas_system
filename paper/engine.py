@@ -14,7 +14,8 @@ class PaperExecutionStore:
         self.database_path = database_path
         if database_path != ":memory:":
             Path(database_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
+        db = self._connect()
+        try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("""CREATE TABLE IF NOT EXISTS paper_account (
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -45,6 +46,8 @@ class PaperExecutionStore:
                 close_reason TEXT
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_paper_orders_status ON paper_orders(status)")
+        finally:
+            db.close()
 
     def _connect(self):
         db = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
