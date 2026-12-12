@@ -277,6 +277,39 @@ class PaperExecutionStore:
         finally:
             db.close()
 
+    def mark_to_market(self, quotes):
+        """Value every open paper position at executable bid/ask prices."""
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
+            symbols = {row["symbol"] for row in rows}
+            if symbols - set(quotes):
+                raise ValueError("missing bid/ask quote for one or more open-position symbols")
+            positions = []
+            unrealized = 0.0
+            for row in rows:
+                quote = quotes[row["symbol"]]
+                bid, ask = float(quote["bid"]), float(quote["ask"])
+                if not isfinite(bid) or not isfinite(ask) or bid <= 0 or ask < bid:
+                    raise ValueError("invalid bid/ask quote")
+                mark = bid if row["side"] == "long" else ask
+                direction = 1 if row["side"] == "long" else -1
+                gross = direction * (mark-row["entry_price"]) / row["tick_size"] * row["tick_value_per_lot"] * row["volume_lots"]
+                costs = row["estimated_cost_per_lot"] * row["volume_lots"]
+                net = gross - costs
+                unrealized += net
+                positions.append({"order_id": row["order_id"], "symbol": row["symbol"], "mark_price": mark,
+                                  "gross_unrealized_pnl": gross, "estimated_costs": costs,
+                                  "net_unrealized_pnl": net})
+            account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            if account is None:
+                raise ValueError("paper account is not initialized")
+            return {"realized_equity": account["equity"], "unrealized_pnl": unrealized,
+                    "equity_including_unrealized": account["equity"] + unrealized,
+                    "positions": positions, "live_orders_sent": False}
+        finally:
+            db.close()
+
     def list_orders(self, limit=100):
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
