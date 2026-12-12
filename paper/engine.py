@@ -34,6 +34,9 @@ class PaperExecutionStore:
                 target_price REAL NOT NULL,
                 volume_lots REAL NOT NULL,
                 risk_amount REAL NOT NULL,
+                tick_size REAL NOT NULL,
+                tick_value_per_lot REAL NOT NULL,
+                estimated_cost_per_lot REAL NOT NULL,
                 status TEXT NOT NULL,
                 opened_at TEXT NOT NULL,
                 closed_at TEXT,
@@ -140,11 +143,12 @@ class PaperExecutionStore:
             order_id = str(uuid.uuid4())
             db.execute("""INSERT INTO paper_orders
                 (order_id,idempotency_key,request_hash,symbol,side,entry_price,stop_price,target_price,
-                 volume_lots,risk_amount,status,opened_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 volume_lots,risk_amount,tick_size,tick_value_per_lot,estimated_cost_per_lot,status,opened_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (order_id, key, request_hash, payload["symbol"], payload["side"],
                  payload["entry_price"], payload["stop_price"], payload["target_price"],
-                 sizing.volume_lots, sizing.estimated_loss, "OPEN", now))
+                 sizing.volume_lots, sizing.estimated_loss, payload["tick_size"], payload["tick_value_per_lot"],
+                 payload["estimated_cost_per_lot"], "OPEN", now))
             account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
             order = db.execute("SELECT * FROM paper_orders WHERE order_id=?", (order_id,)).fetchone()
             snapshot = self._snapshot_in_transaction(db, account)
@@ -171,10 +175,9 @@ class PaperExecutionStore:
             "closed_positions": closed, "mode": "paper_only", "live_orders_sent": False,
         }
 
-    def close_order(self, order_id, exit_price, tick_size, tick_value_per_lot, estimated_cost_per_lot):
-        vals = (exit_price, tick_size, tick_value_per_lot, estimated_cost_per_lot)
-        if not all(isfinite(float(v)) for v in vals) or exit_price <= 0 or tick_size <= 0 or tick_value_per_lot <= 0 or estimated_cost_per_lot < 0:
-            raise ValueError("invalid close price or contract economics")
+    def close_order(self, order_id, exit_price):
+        if not isfinite(float(exit_price)) or exit_price <= 0:
+            raise ValueError("invalid close price")
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -184,8 +187,8 @@ class PaperExecutionStore:
             if row["status"] != "OPEN":
                 raise ValueError("paper order is already closed")
             direction = 1 if row["side"] == "long" else -1
-            gross = direction * (exit_price-row["entry_price"]) / tick_size * tick_value_per_lot * row["volume_lots"]
-            costs = estimated_cost_per_lot * row["volume_lots"]
+            gross = direction * (exit_price-row["entry_price"]) / row["tick_size"] * row["tick_value_per_lot"] * row["volume_lots"]
+            costs = row["estimated_cost_per_lot"] * row["volume_lots"]
             net = gross - costs
             now = datetime.now(timezone.utc).isoformat()
             db.execute("""UPDATE paper_orders SET status='CLOSED',closed_at=?,exit_price=?,net_pnl=?,close_reason='manual_paper_close'
