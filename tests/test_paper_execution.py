@@ -169,3 +169,19 @@ def test_paper_ledger_recovers_open_position_after_store_restart(monkeypatch, tm
     assert recovered[0]["order_id"] == opened["order_id"]
     assert recovered[0]["status"] == "OPEN"
     assert recovered_store.account_snapshot()["open_positions"] == 1
+
+def test_daily_loss_halt_blocks_new_paper_entries_but_not_close(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    main.daily_risk_ledger.mark_equity(
+        datetime(2026, 12, 12, 11, tzinfo=timezone(timedelta(hours=2))), 979, 0.02
+    )
+    response = client.post("/paper/orders", json=payload("daily-halt-0001"))
+    assert response.status_code == 422
+    assert "daily loss limit reached" in response.json()["detail"]
+
+
+def test_daily_policy_unset_fails_closed(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", None)
+    response = client.post("/paper/orders", json=payload("daily-unset-0001"))
+    assert response.status_code == 503
