@@ -41,7 +41,7 @@ PAPER_DB_PATH = os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3")
 paper_store = PaperExecutionStore(PAPER_DB_PATH)
 daily_risk_ledger = DailyRiskLedger(PAPER_DB_PATH)
 try:
-    PAPER_DAILY_LOSS_LIMIT = float(os.getenv("OLYMPUS_DAILY_LOSS_LIMIT", "")) if os.getenv("OLYMPUS_DAILY_LOSS_LIMIT") else None
+    PAPER_DAILY_LOSS_LIMIT = float(os.getenv("OLYMPUS_DAILY_LOSS_LIMIT", "0.02"))
 except ValueError:
     PAPER_DAILY_LOSS_LIMIT = None
 if PAPER_DAILY_LOSS_LIMIT is not None and not 0 < PAPER_DAILY_LOSS_LIMIT <= 0.02:
@@ -247,6 +247,7 @@ class PaperOrderRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(default_factory=dict)
     symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9._-]+$")
     side: Literal["long", "short"]
     initial_equity: float = Field(default=1000, gt=0)
@@ -353,8 +354,11 @@ async def create_paper_order(request: PaperOrderRequest):
     try:
         if PAPER_DAILY_LOSS_LIMIT is None:
             raise HTTPException(status_code=503, detail="Daily loss policy is not configured; new paper entries are fail-closed.")
+        quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+        valuation = paper_store.mark_to_market(quotes)
+        daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
         daily_risk_ledger.assert_entry_allowed(request.broker_server_time, PAPER_DAILY_LOSS_LIMIT)
-        payload = request.model_dump(exclude={"broker_server_time"})
+        payload = request.model_dump(exclude={"broker_server_time", "quotes"})
         return paper_store.place_order(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
