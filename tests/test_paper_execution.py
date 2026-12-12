@@ -79,9 +79,6 @@ def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
     opened = client.post("/paper/orders", json=payload()).json()["order"]
     response = client.post(f"/paper/orders/{opened['order_id']}/close", json={
         "exit_price": 1.1020,
-        "tick_size": 0.0001,
-        "tick_value_per_lot": 10,
-        "estimated_cost_per_lot": 0,
     })
     assert response.status_code == 200, response.text
     body = response.json()
@@ -94,7 +91,7 @@ def test_paper_close_updates_realized_equity(monkeypatch, tmp_path):
 def test_closed_order_cannot_be_closed_twice(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     opened = client.post("/paper/orders", json=payload()).json()["order"]
-    close_payload = {"exit_price": 1.102, "tick_size": 0.0001, "tick_value_per_lot": 10}
+    close_payload = {"exit_price": 1.102}
     assert client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload).status_code == 200
     again = client.post(f"/paper/orders/{opened['order_id']}/close", json=close_payload)
     assert again.status_code == 422
@@ -113,4 +110,20 @@ def test_paper_account_rejects_initial_equity_reset(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     client.get("/paper/account?initial_equity=1000")
     response = client.get("/paper/account?initial_equity=2000")
+    assert response.status_code == 422
+
+
+def test_drawdown_limit_cannot_be_raised_by_api_caller(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["max_drawdown"] = 0.50
+    response = client.post("/paper/orders", json=data)
+    assert response.status_code == 422
+
+
+def test_non_finite_order_values_are_rejected(monkeypatch, tmp_path):
+    setup_store(monkeypatch, tmp_path)
+    data = payload()
+    data["entry_price"] = float("nan")
+    response = client.post("/paper/orders", json=data)
     assert response.status_code == 422
