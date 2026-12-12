@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 import os
+from math import isfinite
 from config.settings import settings
 from core.risk import size_position
 from core.backtest import run_backtest
@@ -18,6 +19,8 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
 from paper.engine import PaperExecutionStore
+
+PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger=logging.getLogger("olympus_fx")
@@ -187,7 +190,7 @@ class PaperOrderRequest(BaseModel):
     volume_max: float = Field(default=100, gt=0)
     volume_step: float = Field(default=0.01, gt=0)
     estimated_cost_per_lot: float = Field(default=0, ge=0)
-    max_drawdown: float = Field(default=min(settings.MAX_DRAWDOWN, 0.03), gt=0, le=min(settings.MAX_DRAWDOWN, 0.03))
+    max_drawdown: float = Field(default=PAPER_MAX_DRAWDOWN, gt=0, le=PAPER_MAX_DRAWDOWN)
     max_portfolio_risk_fraction: float = Field(default=0.03, gt=0, le=0.03)
     max_open_positions: int = Field(default=5, ge=1, le=5)
 
