@@ -354,12 +354,17 @@ async def create_paper_order(request: PaperOrderRequest):
     try:
         if PAPER_DAILY_LOSS_LIMIT is None:
             raise HTTPException(status_code=503, detail="Daily loss policy is not configured; new paper entries are fail-closed.")
+        payload = request.model_dump(exclude={"broker_server_time", "quotes"})
+        # A network retry of an accepted order must replay the original result
+        # before a repeated broker timestamp is rejected as stale.
+        replay = paper_store.find_idempotent_replay(payload)
+        if replay is not None:
+            return replay
         paper_store.account_snapshot(request.initial_equity)
         quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
         valuation = paper_store.mark_to_market(quotes)
         daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
         daily_risk_ledger.assert_entry_allowed(request.broker_server_time, PAPER_DAILY_LOSS_LIMIT)
-        payload = request.model_dump(exclude={"broker_server_time", "quotes"})
         return paper_store.place_order(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
