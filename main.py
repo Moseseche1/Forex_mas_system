@@ -20,6 +20,8 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
 from paper.engine import PaperExecutionStore
+from paper.exits import evaluate_candle_exit
+from paper.daily_risk import DailyRiskLedger
 
 PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
 
@@ -37,6 +39,15 @@ async def lifespan(app:FastAPI):
     yield
     runtime.running=False
 paper_store = PaperExecutionStore(os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3"))
+PAPER_DB_PATH = os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3")
+paper_store = PaperExecutionStore(PAPER_DB_PATH)
+daily_risk_ledger = DailyRiskLedger(PAPER_DB_PATH)
+try:
+    PAPER_DAILY_LOSS_LIMIT = float(os.getenv("OLYMPUS_DAILY_LOSS_LIMIT", "")) if os.getenv("OLYMPUS_DAILY_LOSS_LIMIT") else None
+except ValueError:
+    PAPER_DAILY_LOSS_LIMIT = None
+if PAPER_DAILY_LOSS_LIMIT is not None and not 0 < PAPER_DAILY_LOSS_LIMIT <= 0.02:
+    PAPER_DAILY_LOSS_LIMIT = None
 
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
 
@@ -184,9 +195,38 @@ async def orchestrate_agents(request:OrchestrationRequest):
         raise HTTPException(status_code=422,detail=str(exc))
 
 
+class DailyRiskMarkRequest(BaseModel):
+    broker_server_time: datetime
+    equity: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def require_broker_timezone(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
+        return self
+
+
+class CandleProcessRequest(BaseModel):
+    timeframe: str = Field(min_length=2, max_length=5, pattern=r"^(M1|M5|M15|M30|H1|H4|D1)$")
+    candle_time: datetime
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_candle(self):
+        if self.candle_time.tzinfo is None or self.candle_time.utcoffset() is None:
+            raise ValueError("candle_time must include a timezone")
+        if self.high < max(self.open, self.close) or self.low > min(self.open, self.close) or self.high < self.low:
+            raise ValueError("Invalid OHLC range")
+        return self
+
+
 class PaperOrderRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    broker_server_time: datetime
     symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9._-]+$")
     side: Literal["long", "short"]
     initial_equity: float = Field(default=1000, gt=0)
@@ -206,6 +246,8 @@ class PaperOrderRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_levels(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
         if self.volume_max < self.volume_min:
             raise ValueError("volume_max must be at least volume_min")
         if self.side == "long" and not (self.stop_price < self.entry_price < self.target_price):
@@ -218,6 +260,36 @@ class PaperOrderRequest(BaseModel):
 class PaperCloseRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     exit_price: float = Field(gt=0)
+    broker_server_time: datetime | None = None
+
+
+@app.post("/paper/risk/daily/mark")
+async def mark_daily_risk(request: DailyRiskMarkRequest):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured. Set OLYMPUS_DAILY_LOSS_LIMIT explicitly (maximum 0.02) before paper entries.")
+    try:
+        return daily_risk_ledger.mark_equity(request.broker_server_time, request.equity, PAPER_DAILY_LOSS_LIMIT)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/paper/risk/daily")
+async def daily_risk_status(broker_server_time: datetime):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured.")
+    try:
+        return daily_risk_ledger.status(broker_server_time, PAPER_DAILY_LOSS_LIMIT)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/paper/candles/{symbol}/process")
+async def process_paper_candle(symbol: str, request: CandleProcessRequest):
+    try:
+        candle = {key: getattr(request, key) for key in ("open", "high", "low", "close")}
+        return paper_store.process_candle(symbol, request.timeframe, request.candle_time.isoformat(), candle)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/paper/account")
@@ -239,7 +311,11 @@ async def paper_orders(limit: int = 100):
 @app.post("/paper/orders")
 async def create_paper_order(request: PaperOrderRequest):
     try:
-        return paper_store.place_order(request.model_dump())
+        if PAPER_DAILY_LOSS_LIMIT is None:
+            raise HTTPException(status_code=503, detail="Daily loss policy is not configured; new paper entries are fail-closed.")
+        daily_risk_ledger.assert_entry_allowed(request.broker_server_time, PAPER_DAILY_LOSS_LIMIT)
+        payload = request.model_dump(exclude={"broker_server_time"})
+        return paper_store.place_order(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -247,7 +323,10 @@ async def create_paper_order(request: PaperOrderRequest):
 @app.post("/paper/orders/{order_id}/close")
 async def close_paper_order(order_id: str, request: PaperCloseRequest):
     try:
-        return paper_store.close_order(order_id, **request.model_dump())
+        result = paper_store.close_order(order_id, exit_price=request.exit_price)
+        if PAPER_DAILY_LOSS_LIMIT is not None and request.broker_server_time is not None:
+            daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
