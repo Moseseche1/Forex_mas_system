@@ -108,6 +108,41 @@ class PaperExecutionStore:
         finally:
             db.close()
 
+    def find_idempotent_replay(self, request):
+        """Return a prior identical order before freshness gates; never creates an order."""
+        payload = dict(request)
+        payload.setdefault("max_drawdown", 0.03)
+        payload.setdefault("max_portfolio_risk_fraction", 0.03)
+        payload.setdefault("max_open_positions", 5)
+        key = payload.pop("idempotency_key")
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        request_hash = hashlib.sha256(encoded.encode()).hexdigest()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute(
+                "SELECT * FROM paper_orders WHERE idempotency_key=?", (key,)
+            ).fetchone()
+            if prior is None:
+                db.commit()
+                return None
+            if prior["request_hash"] != request_hash:
+                raise ValueError("idempotency_key was already used with a different request")
+            account = self._account(db, payload["initial_equity"])
+            result = {
+                "order": dict(prior),
+                "account": self._snapshot_in_transaction(db, account),
+                "idempotent_replay": True,
+                "live_orders_sent": False,
+            }
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def place_order(self, request):
         payload = dict(request)
         payload.setdefault("max_drawdown", 0.03)
