@@ -281,6 +281,7 @@ class PaperCloseRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     exit_price: float = Field(gt=0)
     broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(default_factory=dict)
 
 
 @app.post("/paper/risk/daily/mark-to-market")
@@ -367,7 +368,8 @@ async def close_paper_order(order_id: str, request: PaperCloseRequest):
         result = paper_store.close_order(order_id, exit_price=request.exit_price)
         if PAPER_DAILY_LOSS_LIMIT is not None:
             try:
-                valuation = paper_store.mark_to_market({})
+                quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+                valuation = paper_store.mark_to_market(quotes)
                 result["daily_risk"] = daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"] + valuation["unrealized_pnl"], PAPER_DAILY_LOSS_LIMIT)
             except ValueError as exc:
                 result["daily_risk_warning"] = str(exc)
