@@ -148,3 +148,16 @@ def test_account_snapshot_uses_existing_non_default_equity(monkeypatch, tmp_path
     assert snapshot.status_code == 200, snapshot.text
     assert snapshot.json()["initial_equity"] == 250
     assert snapshot.json()["equity"] == 250
+
+
+def test_paper_ledger_recovers_open_position_after_store_restart(monkeypatch, tmp_path):
+    database = tmp_path / "paper-recovery.sqlite3"
+    first_store = PaperExecutionStore(str(database))
+    monkeypatch.setattr(main, "paper_store", first_store)
+    opened = client.post("/paper/orders", json=payload()).json()["order"]
+    recovered_store = PaperExecutionStore(str(database))
+    recovered = recovered_store.list_orders()
+    assert len(recovered) == 1
+    assert recovered[0]["order_id"] == opened["order_id"]
+    assert recovered[0]["status"] == "OPEN"
+    assert recovered_store.account_snapshot()["open_positions"] == 1
