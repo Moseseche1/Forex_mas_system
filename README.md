@@ -61,8 +61,8 @@ The backtester is a research baseline, not evidence of a profitable strategy. Su
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
 2. Add robust account-currency conversion and broker contract metadata for each symbol.
-3. Add a true paper execution ledger and event/audit store.
-4. Add portfolio exposure/correlation and daily loss circuit breakers.
+3. Add portfolio exposure/correlation controls and reconcile all paper fills against trusted broker market data.
+4. Integrate trusted Exness broker-server time and continuous unrealized-equity marks before enabling the daily risk gate in a running paper environment.
 5. Expand the on-demand specialist analysis into a supervised orchestration service with durable state, scheduling, audit events and failure recovery.
 6. Run out-of-sample and walk-forward research with multiple market regimes.
 7. Only after independent review, consider a separately isolated MT5 Windows worker. It must have its own hard risk gate, idempotency, reconciliation, kill switch and explicit operator enablement.
@@ -75,7 +75,7 @@ No return or accuracy is promised. Do not run live funds based on backtest outpu
 - A SQLite ledger persists the paper account, open/closed positions, idempotency keys and contract economics. Set `OLYMPUS_PAPER_DB` to a durable mounted path in deployments.
 - Each order is sized using the existing broker tick-economics risk calculator, with a maximum 1% equity risk per trade. Aggregate open stop-risk is capped at 3% of equity; the configured maximum drawdown blocks new entries at 3%; open positions are hard-capped at five.
 - Duplicate idempotency keys with identical requests return the original order; reusing a key with different inputs is rejected.
-- Closing a position realizes simulated P&L using the contract economics persisted at entry. Closing is manual in this increment; automatic stop/target triggering, intrabar fills, spread dynamics, swap, margin and unrealized mark-to-market are not implemented yet.
+- Closing a position realizes simulated P&L using the contract economics persisted at entry. Automatic stop/target triggering is added in the Phase 2 exit increment using completed OHLC candles and conservative stop-first assumptions. Variable spread, partial fills, swap, margin and continuous unrealized mark-to-market are not implemented yet.
 - These endpoints never connect to MT5 or send broker orders. They are a foundation for testing, not evidence of profitability or live-trading readiness.
 
 ## Simulated candle exits and daily risk controls (Phase 2 increment)
