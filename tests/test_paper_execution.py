@@ -216,3 +216,18 @@ def test_mark_to_market_rejects_missing_quotes(monkeypatch, tmp_path):
         "broker_server_time": "2026-12-12T11:00:00+02:00", "quotes": {"GBPUSD": {"bid": 1.25, "ask": 1.2502}}
     })
     assert response.status_code == 422
+
+
+def test_daily_ledger_rejects_out_of_order_same_day_marks(tmp_path):
+    path = str(tmp_path / "risk-ordering.sqlite3")
+    ledger = DailyRiskLedger(path)
+    first = datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=2)))
+    ledger.mark_equity(first, 1000, 0.02)
+    later = first + timedelta(minutes=5)
+    ledger.mark_equity(later, 995, 0.02)
+    with pytest.raises(ValueError, match="stale or duplicate"):
+        ledger.mark_equity(first + timedelta(minutes=2), 970, 0.02)
+    # A different offset representing the same instant is also rejected.
+    same_instant = later.astimezone(timezone.utc)
+    with pytest.raises(ValueError, match="stale or duplicate"):
+        ledger.mark_equity(same_instant, 970, 0.02)
