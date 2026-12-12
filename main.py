@@ -5,8 +5,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from dataclasses import asdict
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 import os
@@ -38,6 +39,15 @@ async def lifespan(app:FastAPI):
 paper_store = PaperExecutionStore(os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3"))
 
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error_handler(request: Request, exc: RequestValidationError):
+    # Exclude raw input/context: invalid NaN/Infinity values are not JSON serializable.
+    safe_errors = [
+        {"loc": error.get("loc", []), "msg": error.get("msg", "Invalid input"), "type": error.get("type", "value_error")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
 
 def _now(): return datetime.now(timezone.utc).isoformat()
 def _require_admin(token):
