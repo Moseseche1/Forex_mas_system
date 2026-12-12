@@ -5,6 +5,7 @@ Only a hash of the input prices is persisted; raw market data and credentials ar
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ class AuditStore:
         if self.database_path != ":memory:":
             Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS decision_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,11 +38,14 @@ class AuditStore:
                 "ON decision_events(created_at)"
             )
 
+    @contextmanager
     def _connect(self):
         connection = sqlite3.connect(self.database_path, timeout=5)
-        connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=FULL")
-        return connection
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     def record(self, event: dict[str, Any]) -> None:
         with self._connect() as connection:
