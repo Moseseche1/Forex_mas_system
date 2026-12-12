@@ -204,6 +204,28 @@ class DailyRiskMarkRequest(BaseModel):
         return self
 
 
+class PaperQuote(BaseModel):
+    bid: float = Field(gt=0)
+    ask: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_quote(self):
+        if self.ask < self.bid:
+            raise ValueError("ask must be greater than or equal to bid")
+        return self
+
+
+class PaperMarkToMarketRequest(BaseModel):
+    broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_timezone(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
+        return self
+
+
 class CandleProcessRequest(BaseModel):
     timeframe: str = Field(min_length=2, max_length=5, pattern=r"^(M1|M5|M15|M30|H1|H4|D1)$")
     candle_time: datetime
@@ -258,7 +280,20 @@ class PaperOrderRequest(BaseModel):
 class PaperCloseRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     exit_price: float = Field(gt=0)
-    broker_server_time: datetime | None = None
+    broker_server_time: datetime
+
+
+@app.post("/paper/risk/daily/mark-to-market")
+async def mark_paper_to_market(request: PaperMarkToMarketRequest):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured.")
+    try:
+        quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+        valuation = paper_store.mark_to_market(quotes)
+        risk = daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
+        return {"valuation": valuation, "daily_risk": risk}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/paper/risk/daily/mark")
@@ -327,10 +362,13 @@ async def create_paper_order(request: PaperOrderRequest):
 @app.post("/paper/orders/{order_id}/close")
 async def close_paper_order(order_id: str, request: PaperCloseRequest):
     try:
+        if request.broker_server_time.tzinfo is None or request.broker_server_time.utcoffset() is None:
+            raise HTTPException(status_code=422, detail="broker_server_time must include the broker server timezone offset")
         result = paper_store.close_order(order_id, exit_price=request.exit_price)
-        if PAPER_DAILY_LOSS_LIMIT is not None and request.broker_server_time is not None:
+        if PAPER_DAILY_LOSS_LIMIT is not None:
             try:
-                result["daily_risk"] = daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+                valuation = paper_store.mark_to_market({})
+                result["daily_risk"] = daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"] + valuation["unrealized_pnl"], PAPER_DAILY_LOSS_LIMIT)
             except ValueError as exc:
                 result["daily_risk_warning"] = str(exc)
         return result
