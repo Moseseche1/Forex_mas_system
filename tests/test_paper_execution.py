@@ -162,7 +162,13 @@ def test_paper_ledger_recovers_open_position_after_store_restart(monkeypatch, tm
     database = tmp_path / "paper-recovery.sqlite3"
     first_store = PaperExecutionStore(str(database))
     monkeypatch.setattr(main, "paper_store", first_store)
-    opened = client.post("/paper/orders", json=payload()).json()["order"]
+    ledger = DailyRiskLedger(str(database))
+    monkeypatch.setattr(main, "daily_risk_ledger", ledger)
+    monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", 0.02)
+    ledger.mark_equity(datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=2))), 1000, 0.02)
+    opened_response = client.post("/paper/orders", json=payload())
+    assert opened_response.status_code == 200, opened_response.text
+    opened = opened_response.json()["order"]
     recovered_store = PaperExecutionStore(str(database))
     recovered = recovered_store.list_orders()
     assert len(recovered) == 1
