@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 from datetime import datetime, timezone, timedelta
 import json
 import main
@@ -39,7 +40,7 @@ def setup_store(monkeypatch, tmp_path, equity=1000):
     ledger = DailyRiskLedger(database)
     monkeypatch.setattr(main, "daily_risk_ledger", ledger)
     monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", 0.02)
-    ledger.mark_equity(datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=2))), equity, 0.02)
+    ledger.mark_equity(datetime(2026, 12, 12, 9, 59, tzinfo=timezone(timedelta(hours=2))), equity, 0.02)
 
 
 def test_paper_order_is_opened_and_persisted(monkeypatch, tmp_path):
@@ -183,7 +184,9 @@ def test_daily_loss_halt_blocks_new_paper_entries_but_not_close(monkeypatch, tmp
     main.daily_risk_ledger.mark_equity(
         datetime(2026, 12, 12, 11, tzinfo=timezone(timedelta(hours=2))), 979, 0.02
     )
-    response = client.post("/paper/orders", json=payload("daily-halt-0001"))
+    halted_payload = payload("daily-halt-0001")
+    halted_payload["broker_server_time"] = "2026-12-12T11:01:00+02:00"
+    response = client.post("/paper/orders", json=halted_payload)
     assert response.status_code == 422
     assert "daily loss limit reached" in response.json()["detail"]
 
