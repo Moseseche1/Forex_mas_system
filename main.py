@@ -337,6 +337,58 @@ async def close_paper_order(order_id: str, request: PaperCloseRequest):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
+class HistoricalBacktestRequest(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=6, max_length=6, pattern=r"^[A-Za-z]{6}$")
+    granularity: Literal["M1", "M5", "M15", "M30", "H1", "H4", "D"] = "H1"
+    count: int = Field(default=1000, ge=30, le=5000)
+    fast: int = Field(default=12, ge=1)
+    slow: int = Field(default=26, ge=2)
+    initial_equity: float = Field(default=1000, gt=0)
+    risk_fraction: float = Field(default=0.01, gt=0, le=0.01)
+    stop_distance: float = Field(default=0.002, gt=0)
+    reward_risk: float = Field(default=2, gt=0)
+    tick_size: float = Field(default=0.0001, gt=0)
+    tick_value_per_lot: float = Field(default=10, gt=0)
+    volume_min: float = Field(default=0.01, gt=0)
+    volume_max: float = Field(default=100, gt=0)
+    volume_step: float = Field(default=0.01, gt=0)
+    spread: float = Field(default=0.0001, ge=0)
+    slippage: float = Field(default=0.00002, ge=0)
+    commission_per_lot: float = Field(default=7, ge=0)
+
+    @model_validator(mode="after")
+    def validate_periods(self):
+        if self.fast >= self.slow or self.count < self.slow:
+            raise ValueError("Require fast < slow and count >= slow")
+        return self
+
+
+@app.post("/backtest/historical")
+async def historical_backtest(request: HistoricalBacktestRequest):
+    try:
+        candles = await market_data_service.get_historical_data(
+            request.symbol, request.granularity, request.count
+        )
+        bars = [{key: candle[key] for key in ("open", "high", "low", "close")} for candle in candles]
+        signals = ema_crossover([bar["close"] for bar in bars], request.fast, request.slow)
+        params = request.model_dump(exclude={"symbol", "granularity", "count", "fast", "slow"})
+        result = run_backtest(bars, signals, **params)
+        return {
+            "symbol": request.symbol.upper(), "granularity": request.granularity,
+            "bars_received": len(bars), "first_candle": candles[0]["timestamp"],
+            "last_candle": candles[-1]["timestamp"], "source": "oanda",
+            "strategy": {"name": "EMA crossover", "fast": request.fast, "slow": request.slow},
+            "backtest": result, "live_orders_sent": False,
+        }
+    except MarketDataUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception:
+        logger.exception("Historical backtest failed")
+        raise HTTPException(status_code=502, detail="Historical data provider unavailable")
+
+
 @app.get("/market/status")
 async def market_status():
     return market_data_service.get_service_status()
