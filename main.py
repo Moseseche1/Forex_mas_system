@@ -21,6 +21,7 @@ from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
 from paper.engine import PaperExecutionStore
 from paper.daily_risk import DailyRiskLedger
+from paper.trailing import router as trailing_router, configure_trailing_store
 
 PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
 
@@ -48,6 +49,8 @@ if PAPER_DAILY_LOSS_LIMIT is not None and not 0 < PAPER_DAILY_LOSS_LIMIT <= 0.02
     PAPER_DAILY_LOSS_LIMIT = None
 
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
+configure_trailing_store(paper_store)
+app.include_router(trailing_router)
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error_handler(request: Request, exc: RequestValidationError):
