@@ -79,6 +79,7 @@ def test_aggregate_open_risk_limit_blocks_second_order(monkeypatch, tmp_path):
     setup_store(monkeypatch, tmp_path)
     assert client.post("/paper/orders", json=payload("paper-risk-0001")).status_code == 200
     second = payload("paper-risk-0002")
+    second["broker_server_time"] = "2026-12-12T10:01:00+02:00"
     second["max_portfolio_risk_fraction"] = 0.015
     response = client.post("/paper/orders", json=second)
     assert response.status_code == 422
@@ -168,7 +169,7 @@ def test_paper_ledger_recovers_open_position_after_store_restart(monkeypatch, tm
     ledger = DailyRiskLedger(str(database))
     monkeypatch.setattr(main, "daily_risk_ledger", ledger)
     monkeypatch.setattr(main, "PAPER_DAILY_LOSS_LIMIT", 0.02)
-    ledger.mark_equity(datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=2))), 1000, 0.02)
+    ledger.mark_equity(datetime(2026, 12, 12, 9, 59, tzinfo=timezone(timedelta(hours=2))), 1000, 0.02)
     opened_response = client.post("/paper/orders", json=payload())
     assert opened_response.status_code == 200, opened_response.text
     opened = opened_response.json()["order"]
