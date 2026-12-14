@@ -20,6 +20,8 @@ from services.market_data import market_data_service, MarketDataUnavailable
 from agents.engine import analyze_market
 from orchestration.engine import orchestrate_market
 from paper.engine import PaperExecutionStore
+from paper.daily_risk import DailyRiskLedger
+from paper.trailing import router as trailing_router, configure_trailing_store
 
 PAPER_MAX_DRAWDOWN = min(settings.MAX_DRAWDOWN, 0.03) if isfinite(settings.MAX_DRAWDOWN) and settings.MAX_DRAWDOWN > 0 else 0.03
 
@@ -36,9 +38,19 @@ async def lifespan(app:FastAPI):
     logger.info("Olympus FX ready in paper-only mode")
     yield
     runtime.running=False
-paper_store = PaperExecutionStore(os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3"))
+PAPER_DB_PATH = os.getenv("OLYMPUS_PAPER_DB", "data/olympus_paper.sqlite3")
+paper_store = PaperExecutionStore(PAPER_DB_PATH)
+daily_risk_ledger = DailyRiskLedger(PAPER_DB_PATH)
+try:
+    PAPER_DAILY_LOSS_LIMIT = float(os.getenv("OLYMPUS_DAILY_LOSS_LIMIT", "0.02"))
+except ValueError:
+    PAPER_DAILY_LOSS_LIMIT = None
+if PAPER_DAILY_LOSS_LIMIT is not None and not 0 < PAPER_DAILY_LOSS_LIMIT <= 0.02:
+    PAPER_DAILY_LOSS_LIMIT = None
 
 app=FastAPI(title="Olympus FX",version="0.2.0",description="Research and paper-trading API. Live broker execution is disabled.",lifespan=lifespan)
+configure_trailing_store(paper_store)
+app.include_router(trailing_router)
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error_handler(request: Request, exc: RequestValidationError):
@@ -184,9 +196,61 @@ async def orchestrate_agents(request:OrchestrationRequest):
         raise HTTPException(status_code=422,detail=str(exc))
 
 
+class DailyRiskMarkRequest(BaseModel):
+    broker_server_time: datetime
+    equity: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def require_broker_timezone(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
+        return self
+
+
+class PaperQuote(BaseModel):
+    bid: float = Field(gt=0)
+    ask: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_quote(self):
+        if self.ask < self.bid:
+            raise ValueError("ask must be greater than or equal to bid")
+        return self
+
+
+class PaperMarkToMarketRequest(BaseModel):
+    broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_timezone(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
+        return self
+
+
+class CandleProcessRequest(BaseModel):
+    timeframe: str = Field(min_length=2, max_length=5, pattern=r"^(M1|M5|M15|M30|H1|H4|D1)$")
+    candle_time: datetime
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_candle(self):
+        if self.candle_time.tzinfo is None or self.candle_time.utcoffset() is None:
+            raise ValueError("candle_time must include a timezone")
+        if self.high < max(self.open, self.close) or self.low > min(self.open, self.close) or self.high < self.low:
+            raise ValueError("Invalid OHLC range")
+        return self
+
+
 class PaperOrderRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     idempotency_key: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(default_factory=dict)
     symbol: str = Field(min_length=3, max_length=20, pattern=r"^[A-Za-z0-9._-]+$")
     side: Literal["long", "short"]
     initial_equity: float = Field(default=1000, gt=0)
@@ -206,6 +270,8 @@ class PaperOrderRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_levels(self):
+        if self.broker_server_time.tzinfo is None or self.broker_server_time.utcoffset() is None:
+            raise ValueError("broker_server_time must include the broker server timezone offset")
         if self.volume_max < self.volume_min:
             raise ValueError("volume_max must be at least volume_min")
         if self.side == "long" and not (self.stop_price < self.entry_price < self.target_price):
@@ -218,6 +284,56 @@ class PaperOrderRequest(BaseModel):
 class PaperCloseRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     exit_price: float = Field(gt=0)
+    broker_server_time: datetime
+    quotes: dict[str, PaperQuote] = Field(default_factory=dict)
+
+
+@app.post("/paper/risk/daily/mark-to-market")
+async def mark_paper_to_market(request: PaperMarkToMarketRequest):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured.")
+    try:
+        quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+        valuation = paper_store.mark_to_market(quotes)
+        risk = daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
+        return {"valuation": valuation, "daily_risk": risk}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/paper/risk/daily/mark")
+async def mark_daily_risk(request: DailyRiskMarkRequest):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured. Set OLYMPUS_DAILY_LOSS_LIMIT explicitly (maximum 0.02) before paper entries.")
+    try:
+        return daily_risk_ledger.mark_equity(request.broker_server_time, request.equity, PAPER_DAILY_LOSS_LIMIT)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/paper/risk/daily")
+async def daily_risk_status(broker_server_time: datetime):
+    if PAPER_DAILY_LOSS_LIMIT is None:
+        raise HTTPException(status_code=503, detail="Daily loss policy is not configured.")
+    try:
+        return daily_risk_ledger.status(broker_server_time, PAPER_DAILY_LOSS_LIMIT)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/paper/candles/{symbol}/process")
+async def process_paper_candle(symbol: str, request: CandleProcessRequest):
+    try:
+        candle = {key: getattr(request, key) for key in ("open", "high", "low", "close")}
+        result = paper_store.process_candle(symbol, request.timeframe, request.candle_time.isoformat(), candle)
+        if not result.get("duplicate_candle") and result.get("closed_orders") and PAPER_DAILY_LOSS_LIMIT is not None:
+            try:
+                result["daily_risk"] = daily_risk_ledger.mark_equity(request.candle_time, result["account"]["equity"], PAPER_DAILY_LOSS_LIMIT)
+            except ValueError as exc:
+                result["daily_risk_warning"] = str(exc)
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/paper/account")
@@ -239,7 +355,20 @@ async def paper_orders(limit: int = 100):
 @app.post("/paper/orders")
 async def create_paper_order(request: PaperOrderRequest):
     try:
-        return paper_store.place_order(request.model_dump())
+        if PAPER_DAILY_LOSS_LIMIT is None:
+            raise HTTPException(status_code=503, detail="Daily loss policy is not configured; new paper entries are fail-closed.")
+        payload = request.model_dump(exclude={"broker_server_time", "quotes"})
+        # A network retry of an accepted order must replay the original result
+        # before a repeated broker timestamp is rejected as stale.
+        replay = paper_store.find_idempotent_replay(payload)
+        if replay is not None:
+            return replay
+        paper_store.account_snapshot(request.initial_equity)
+        quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+        valuation = paper_store.mark_to_market(quotes)
+        daily_risk_ledger.mark_equity(request.broker_server_time, valuation["equity_including_unrealized"], PAPER_DAILY_LOSS_LIMIT)
+        daily_risk_ledger.assert_entry_allowed(request.broker_server_time, PAPER_DAILY_LOSS_LIMIT)
+        return paper_store.place_order(payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -247,9 +376,71 @@ async def create_paper_order(request: PaperOrderRequest):
 @app.post("/paper/orders/{order_id}/close")
 async def close_paper_order(order_id: str, request: PaperCloseRequest):
     try:
-        return paper_store.close_order(order_id, **request.model_dump())
+        if request.broker_server_time.tzinfo is None or request.broker_server_time.utcoffset() is None:
+            raise HTTPException(status_code=422, detail="broker_server_time must include the broker server timezone offset")
+        result = paper_store.close_order(order_id, exit_price=request.exit_price)
+        if PAPER_DAILY_LOSS_LIMIT is not None:
+            try:
+                quotes = {symbol: quote.model_dump() for symbol, quote in request.quotes.items()}
+                valuation = paper_store.mark_to_market(quotes)
+                result["daily_risk"] = daily_risk_ledger.mark_equity(request.broker_server_time, result["account"]["equity"] + valuation["unrealized_pnl"], PAPER_DAILY_LOSS_LIMIT)
+            except ValueError as exc:
+                result["daily_risk_warning"] = str(exc)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+class HistoricalBacktestRequest(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=6, max_length=6, pattern=r"^[A-Za-z]{6}$")
+    granularity: Literal["M1", "M5", "M15", "M30", "H1", "H4", "D"] = "H1"
+    count: int = Field(default=1000, ge=30, le=5000)
+    fast: int = Field(default=12, ge=1)
+    slow: int = Field(default=26, ge=2)
+    initial_equity: float = Field(default=1000, gt=0)
+    risk_fraction: float = Field(default=0.01, gt=0, le=0.01)
+    stop_distance: float = Field(default=0.002, gt=0)
+    reward_risk: float = Field(default=2, gt=0)
+    tick_size: float = Field(default=0.0001, gt=0)
+    tick_value_per_lot: float = Field(default=10, gt=0)
+    volume_min: float = Field(default=0.01, gt=0)
+    volume_max: float = Field(default=100, gt=0)
+    volume_step: float = Field(default=0.01, gt=0)
+    spread: float = Field(default=0.0001, ge=0)
+    slippage: float = Field(default=0.00002, ge=0)
+    commission_per_lot: float = Field(default=7, ge=0)
+
+    @model_validator(mode="after")
+    def validate_periods(self):
+        if self.fast >= self.slow or self.count < self.slow:
+            raise ValueError("Require fast < slow and count >= slow")
+        return self
+
+
+@app.post("/backtest/historical")
+async def historical_backtest(request: HistoricalBacktestRequest):
+    try:
+        candles = await market_data_service.get_historical_data(
+            request.symbol, request.granularity, request.count
+        )
+        bars = [{key: candle[key] for key in ("open", "high", "low", "close")} for candle in candles]
+        signals = ema_crossover([bar["close"] for bar in bars], request.fast, request.slow)
+        params = request.model_dump(exclude={"symbol", "granularity", "count", "fast", "slow"})
+        result = run_backtest(bars, signals, **params)
+        return {
+            "symbol": request.symbol.upper(), "granularity": request.granularity,
+            "bars_received": len(bars), "first_candle": candles[0]["timestamp"],
+            "last_candle": candles[-1]["timestamp"], "source": "oanda",
+            "strategy": {"name": "EMA crossover", "fast": request.fast, "slow": request.slow},
+            "backtest": result, "live_orders_sent": False,
+        }
+    except MarketDataUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception:
+        logger.exception("Historical backtest failed")
+        raise HTTPException(status_code=502, detail="Historical data provider unavailable")
+
 
 @app.get("/market/status")
 async def market_status():

@@ -61,8 +61,8 @@ The backtester is a research baseline, not evidence of a profitable strategy. Su
 ## Remaining production gates
 1. Validate OANDA market-data freshness, rate limits and provider outages against live read-only practice credentials.
 2. Add robust account-currency conversion and broker contract metadata for each symbol.
-3. Add a true paper execution ledger and event/audit store.
-4. Add portfolio exposure/correlation and daily loss circuit breakers.
+3. Add portfolio exposure/correlation controls and reconcile all paper fills against trusted broker market data.
+4. Integrate trusted Exness broker-server time and continuous unrealized-equity marks before enabling the daily risk gate in a running paper environment.
 5. Expand the on-demand specialist analysis into a supervised orchestration service with durable state, scheduling, audit events and failure recovery.
 6. Run out-of-sample and walk-forward research with multiple market regimes.
 7. Only after independent review, consider a separately isolated MT5 Windows worker. It must have its own hard risk gate, idempotency, reconciliation, kill switch and explicit operator enablement.
@@ -75,5 +75,23 @@ No return or accuracy is promised. Do not run live funds based on backtest outpu
 - A SQLite ledger persists the paper account, open/closed positions, idempotency keys and contract economics. Set `OLYMPUS_PAPER_DB` to a durable mounted path in deployments.
 - Each order is sized using the existing broker tick-economics risk calculator, with a maximum 1% equity risk per trade. Aggregate open stop-risk is capped at 3% of equity; the configured maximum drawdown blocks new entries at 3%; open positions are hard-capped at five.
 - Duplicate idempotency keys with identical requests return the original order; reusing a key with different inputs is rejected.
-- Closing a position realizes simulated P&L using the contract economics persisted at entry. Closing is manual in this increment; automatic stop/target triggering, intrabar fills, spread dynamics, swap, margin and unrealized mark-to-market are not implemented yet.
+- Closing a position realizes simulated P&L using the contract economics persisted at entry. Automatic stop/target triggering is added in the Phase 2 exit increment using completed OHLC candles and conservative stop-first assumptions. Variable spread, partial fills, swap, margin and continuous unrealized mark-to-market are not implemented yet.
 - These endpoints never connect to MT5 or send broker orders. They are a foundation for testing, not evidence of profitability or live-trading readiness.
+
+## Simulated candle exits and daily risk controls (Phase 2 increment)
+- POST /paper/candles/{symbol}/process accepts a completed OHLC candle and processes matching open paper positions once per symbol/timeframe/candle timestamp. Stop-loss wins when stop and target are both touched in one candle. A stop gap fills at the worse candle open; a target gap receives no price improvement.
+- POST /paper/risk/daily/mark records an equity mark using a timezone-aware broker-server timestamp. The date in that timestamp is the broker trading-day key; do not substitute the user's local date.
+- GET /paper/risk/daily?broker_server_time=... reports the current broker-day status. The daily ledger persists starting equity, latest equity, loss fraction and a sticky halt flag across restarts.
+- The approved default OLYMPUS_DAILY_LOSS_LIMIT is 0.02 (2%); lower positive values are allowed, and invalid values fail closed. Before each new entry, the API refreshes equity using bid/ask quotes for every currently open symbol. If any required quote is missing or invalid, the entry is rejected. The chosen value cannot change during a broker trading day.
+- The API requires an offset-aware broker server timestamp on new paper orders and the daily ledger must be initialized with an equity mark before entries. A real Exness server-time adapter is not yet integrated; timestamps must come from a trusted broker clock before relying on this control.
+- Risk-reducing closes remain allowed after a daily halt. The caller must supply fresh bid/ask quotes for all open-position symbols with each new entry and may use POST /paper/risk/daily/mark-to-market for interim marks. The paper system does not yet have a continuous Exness/MT5 quote feed, so it cannot guarantee immediate intraday halts without an external scheduler and trusted quote adapter.
+- Historical replay uses core/backtest.py: a signal at candle close enters at the next candle open, and stop-first is assumed for intrabar conflicts. This remains OHLC approximation; it cannot know the true tick sequence inside a candle. Add realistic spread, slippage and commissions and test out-of-sample before drawing conclusions.
+
+
+## Adaptive candle and intrabar trailing (paper-only)
+- `POST /paper/trailing/{symbol}/quote` accepts each fresh bid/ask quote. Long positions are marked at bid and shorts at ask. It updates a favorable-price watermark and only tightens the protective stop after a 0.75R favorable excursion. The trailing distance is the greater of 1.5 ATR and 0.8R, and the stop is constrained to remain at least one tick behind the executable-side quote.
+- The intrabar endpoint updates the stop on every fresh quote and closes the paper position immediately when the executable-side quote crosses the active stop or target. It does not connect to a broker or run a background quote subscriber; a supervised caller must feed the quote stream.
+- `POST /paper/trailing/{symbol}/candle` accepts completed M1/M5/M15/M30/H1/H4/D1 candles. It maintains a 14-candle ATR estimate and extends the target by one current R only after a directional candle closes beyond the previous candle's extreme. Target extensions are capped at three per position.
+- Process the completed candle through the existing `/paper/candles/{symbol}/process` exit endpoint before calling the trailing candle endpoint. Candle-close trailing changes then apply from the next quote/candle, avoiding same-candle look-ahead bias.
+- The quote/candle endpoints require a caller-supplied timestamp with timezone offset and reject stale or duplicate observations. They are request-driven: no always-on MT5/Exness quote stream, tick worker, or live execution adapter is included.
+- The trailing logic is a research policy, not a validated trading edge. Validate on historical tick data and paper forward tests, including spread, slippage, gaps, latency, and broker-specific stop-distance rules before considering any live system.

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from math import isfinite
 from core.risk import size_position
+from paper.exits import evaluate_candle_exit
 
 
 class PaperExecutionStore:
@@ -46,6 +47,11 @@ class PaperExecutionStore:
                 close_reason TEXT
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_paper_orders_status ON paper_orders(status)")
+            db.execute("""CREATE TABLE IF NOT EXISTS processed_candles (
+                symbol TEXT NOT NULL, timeframe TEXT NOT NULL, candle_time TEXT NOT NULL,
+                processed_at TEXT NOT NULL,
+                PRIMARY KEY(symbol,timeframe,candle_time)
+            )""")
         finally:
             db.close()
 
@@ -102,8 +108,46 @@ class PaperExecutionStore:
         finally:
             db.close()
 
+    def find_idempotent_replay(self, request):
+        """Return a prior identical order before freshness gates; never creates an order."""
+        payload = dict(request)
+        payload.setdefault("max_drawdown", 0.03)
+        payload.setdefault("max_portfolio_risk_fraction", 0.03)
+        payload.setdefault("max_open_positions", 5)
+        key = payload.pop("idempotency_key")
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        request_hash = hashlib.sha256(encoded.encode()).hexdigest()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute(
+                "SELECT * FROM paper_orders WHERE idempotency_key=?", (key,)
+            ).fetchone()
+            if prior is None:
+                db.commit()
+                return None
+            if prior["request_hash"] != request_hash:
+                raise ValueError("idempotency_key was already used with a different request")
+            account = self._account(db, payload["initial_equity"])
+            result = {
+                "order": dict(prior),
+                "account": self._snapshot_in_transaction(db, account),
+                "idempotent_replay": True,
+                "live_orders_sent": False,
+            }
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def place_order(self, request):
         payload = dict(request)
+        payload.setdefault("max_drawdown", 0.03)
+        payload.setdefault("max_portfolio_risk_fraction", 0.03)
+        payload.setdefault("max_open_positions", 5)
         key = payload.pop("idempotency_key")
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         request_hash = hashlib.sha256(encoded.encode()).hexdigest()
@@ -215,6 +259,89 @@ class PaperExecutionStore:
         except Exception:
             db.rollback()
             raise
+        finally:
+            db.close()
+
+    def process_candle(self, symbol, timeframe, candle_time, candle):
+        """Process one completed candle exactly once and close triggered paper positions."""
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT INTO processed_candles VALUES (?,?,?,?)",
+                           (symbol, timeframe, candle_time, datetime.now(timezone.utc).isoformat()))
+            except sqlite3.IntegrityError:
+                db.rollback()
+                return {"duplicate_candle": True, "closed_orders": [], "live_orders_sent": False}
+            rows = db.execute(
+                "SELECT * FROM paper_orders WHERE status='OPEN' AND symbol=? ORDER BY opened_at,order_id",
+                (symbol,)
+            ).fetchall()
+            closed = []
+            total_net = 0.0
+            for row in rows:
+                outcome = evaluate_candle_exit(dict(row), candle)
+                if outcome is None:
+                    continue
+                exit_price = outcome["exit_price"]
+                direction = 1 if row["side"] == "long" else -1
+                gross = direction * (exit_price-row["entry_price"]) / row["tick_size"] * row["tick_value_per_lot"] * row["volume_lots"]
+                costs = row["estimated_cost_per_lot"] * row["volume_lots"]
+                net = gross - costs
+                db.execute("""UPDATE paper_orders SET status='CLOSED',closed_at=?,exit_price=?,net_pnl=?,close_reason=?
+                    WHERE order_id=? AND status='OPEN'""",
+                    (datetime.now(timezone.utc).isoformat(), exit_price, net, outcome["reason"], row["order_id"]))
+                closed.append({"order_id": row["order_id"], "exit_price": exit_price,
+                               "gross_pnl": gross, "estimated_costs": costs, "net_pnl": net,
+                               "close_reason": outcome["reason"], "fill_assumption": outcome["assumption"]})
+                total_net += net
+            if closed:
+                account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+                new_equity = account["equity"] + total_net
+                peak = max(account["peak_equity"], new_equity)
+                db.execute("UPDATE paper_account SET equity=?,peak_equity=? WHERE id=1",
+                           (new_equity, peak))
+            acct = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            snapshot = self._snapshot_in_transaction(db, acct)
+            db.commit()
+            return {"duplicate_candle": False, "closed_orders": closed, "account": snapshot,
+                    "live_orders_sent": False}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def mark_to_market(self, quotes):
+        """Value every open paper position at executable bid/ask prices."""
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT * FROM paper_orders WHERE status='OPEN'").fetchall()
+            symbols = {row["symbol"] for row in rows}
+            if symbols - set(quotes):
+                raise ValueError("missing bid/ask quote for one or more open-position symbols")
+            positions = []
+            unrealized = 0.0
+            for row in rows:
+                quote = quotes[row["symbol"]]
+                bid, ask = float(quote["bid"]), float(quote["ask"])
+                if not isfinite(bid) or not isfinite(ask) or bid <= 0 or ask < bid:
+                    raise ValueError("invalid bid/ask quote")
+                mark = bid if row["side"] == "long" else ask
+                direction = 1 if row["side"] == "long" else -1
+                gross = direction * (mark-row["entry_price"]) / row["tick_size"] * row["tick_value_per_lot"] * row["volume_lots"]
+                costs = row["estimated_cost_per_lot"] * row["volume_lots"]
+                net = gross - costs
+                unrealized += net
+                positions.append({"order_id": row["order_id"], "symbol": row["symbol"], "mark_price": mark,
+                                  "gross_unrealized_pnl": gross, "estimated_costs": costs,
+                                  "net_unrealized_pnl": net})
+            account = db.execute("SELECT * FROM paper_account WHERE id=1").fetchone()
+            if account is None:
+                raise ValueError("paper account is not initialized")
+            return {"realized_equity": account["equity"], "unrealized_pnl": unrealized,
+                    "equity_including_unrealized": account["equity"] + unrealized,
+                    "positions": positions, "live_orders_sent": False}
         finally:
             db.close()
 
