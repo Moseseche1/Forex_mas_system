@@ -146,7 +146,25 @@ async def trail_intrabar(symbol: str, request: IntrabarQuote):
             if levels["stop_triggered"] or levels["target_triggered"]:
                 triggered.append({**item, "trigger": "trailing_stop" if levels["stop_triggered"] else "take_profit"})
         db.commit()
-        return {"updated": updated, "triggered": triggered, "mode": "paper_only", "live_orders_sent": False}
+        closed = []
+        # A fresh quote that crosses a protective level closes the paper position immediately.
+        for event in triggered:
+            order_id = event["order_id"]
+            exit_price = event["mark_price"] if event["trigger"] == "trailing_stop" else event["target_price"]
+            try:
+                result = _store.close_order(order_id, exit_price)
+                db2 = _store._connect()
+                try:
+                    db2.execute("UPDATE paper_orders SET close_reason=? WHERE order_id=?",
+                                (event["trigger"], order_id))
+                finally:
+                    db2.close()
+                closed.append({"order_id": order_id, "trigger": event["trigger"],
+                               "exit_price": exit_price, "net_pnl": result["net_pnl"]})
+            except ValueError:
+                continue
+        return {"updated": updated, "triggered": triggered, "closed": closed,
+                "mode": "paper_only", "live_orders_sent": False}
     except Exception:
         db.rollback()
         raise
